@@ -1,155 +1,83 @@
 # Cellar Door — Project Context
 
-## What is this?
+Self-hosted wine collection manager (Next.js 16 App Router, React 19, TypeScript,
+PostgreSQL + Prisma 7 via `@prisma/adapter-pg`, Tailwind v4 + shadcn/ui).
+Forked from upstream Cellar Door (AGPL-3.0) and deployed as a single-user Docker
+image at `ghcr.io/tarkilhk/cellar-door`.
 
-Cellar Door is a wine collection management platform (web + mobile via Capacitor).
-Users catalog, organize, rate, and track their wine collections with AI-powered
-analysis, community ratings, and visual cellar management.
+## Runtime & Publishing
 
-**Deployment:** Self-hosted Docker (`ghcr.io/tarkilhk/cellar-door`, single-user mode)
-**Upstream:** Cellar Door (Golive Ready, LLC)
+- **Publishing:** Pushing to `master` triggers `.github/workflows/docker-ghcr.yml`,
+  which builds and pushes `ghcr.io/tarkilhk/cellar-door:<short_sha>` and `:latest`
+  with `NEXT_PUBLIC_SINGLE_USER_MODE=true` and `NEXT_PUBLIC_DEFAULT_TIER=PREMIUM`.
+  There is no Vercel deploy.
+- **Database sync:** `docker-entrypoint.sh` runs `prisma db push` **without**
+  `--accept-data-loss` on every container start. Keep `prisma/schema.prisma`
+  changes additive and nullable so startup never fails or drops data.
+- **Configuration:** See `.env.docker.example` (container) and `.env.example`
+  (local). `ENCRYPTION_KEY` (64 hex chars) encrypts AI provider keys and Home
+  Assistant tokens at rest. Never commit `.env*` files or secrets.
+- **Inherited SaaS code:** Multi-user Firebase Auth, Stripe tiers, and Capacitor
+  wrappers remain in the repo from upstream; keep their existing tests passing
+  when touching shared code, but do not treat them as the deployment target.
 
-## Tech Stack
+## Key Architecture & Invariants
 
-- **Framework:** Next.js 16 (App Router) + React 19 + TypeScript
-- **Database:** PostgreSQL via Prisma 7. The hosted service uses Neon;
-  self-hosted runs Postgres in a container. Prisma uses the **pg driver
-  adapter** (`@prisma/adapter-pg`), so there is no Rust query engine binary.
-- **Auth:** Firebase Authentication (Google Sign-In, email/password with
-  verification). Self-hosted instances may instead run **single-user mode**
-  (`NEXT_PUBLIC_SINGLE_USER_MODE=true`), which disables authentication
-  entirely — see `src/lib/single-user.ts`.
-- **Payments:** Stripe (subscriptions for Cellar+ and Cellar Pro tiers).
-  No publishable key is used: checkout redirects to a server-created
-  session URL, so Stripe.js never runs in the browser.
-- **AI:** a provider **router** (`src/lib/ai/provider-router.ts`) with separate
-  text and vision slots, each with failover. Gemini, DeepSeek, and Alibaba
-  Qwen are supported; anything OpenAI-compatible works. Configurable at
-  runtime in `/admin`, with keys encrypted at rest via `ENCRYPTION_KEY`.
-- **Mobile:** Capacitor (iOS/Android). **Online-only** — it loads a URL in a
-  WebView, so a web deploy reaches the app with no rebuild.
-- **Hosting:** Self-hosted Docker (`compose.yaml`), built and published to GHCR
-  (`ghcr.io/tarkilhk/cellar-door`) via `.github/workflows/docker-ghcr.yml`.
-- **Styling:** Tailwind v4 + shadcn/ui components
-- **License:** AGPL-3.0 (GNU Affero General Public License v3; OSI open source,
-  strong network copyleft — a modified version run as a network service must
-  offer its source to that service's users). See LICENSE and NOTICE — the code
-  is licensed, the "Cellar Door" name and logo are not.
-
-## Architecture
-
-```
-src/
-  app/
-    (app)/         # Authenticated app pages. Surfaces: cellar, discover,
-                   #   activity, taste-profile, profile, inventory, buy-list,
-                   #   history, stats, insurance-report, settings, admin
-    (auth)/        # Auth pages (login, signup, verify-email, terms)
-    api/           # API routes (Stripe webhooks, REST API v1, gate)
-    page.tsx       # Public landing page
-  components/      # React components (ui/, wine/, chat/, tier/, stats/, settings/, etc.)
-  hooks/           # Custom hooks (use-tier, use-ai-toggle, use-checkout, etc.)
-  lib/             # Shared utilities (firebase, db, tier config, stripe, data fetching)
-  server/          # Server actions (auth, wines, chat, admin, api-keys)
-  types/           # TypeScript types and constants
-  generated/       # Prisma generated client
-prisma/
-  schema.prisma    # Database schema
-public/            # Static assets (screenshots, GIFs, logo)
-
-Dockerfile            # Self-hosted image (multi-stage, standalone Next output)
-compose.yaml          # One-command stack: app + its own Postgres
-docker-entrypoint.sh  # Idempotent `prisma db push`, then start the server
-```
-
-**Mobile navigation:** Cellar - Stats - Scan (center) - Activity - Profile.
-Secondary surfaces (Discover, Inventory, Buy List, History, Taste Profile,
-Settings) live under Profile. See `src/components/bottom-nav.tsx`.
-
-## Key Patterns
-
-- **Tier system:** FREE / PRO (Cellar+) / PREMIUM (Cellar Pro). Defined in `src/lib/tier.ts`.
-  AI features require PRO+. API access requires PREMIUM. Ads show for FREE only.
-- **Server actions** in `src/server/actions/` handle all mutations (wines, auth, chat, etc.)
-- **Data fetching** via `src/lib/data.ts` which calls server actions from client components
-- **Firebase Auth → Prisma sync:** `syncUser(idToken)` creates/updates DB user after Firebase auth
-- **Email verification:** Required for email/password signups before app access
-- **Cascading deletes:** Prisma `onDelete: Cascade` ensures user deletion removes all data
-- **`useSyncExternalStore`** used for cross-component reactive state (AI toggle, etc.)
-- **Auth choke point:** every server action resolves identity through
-  `getAuthenticatedUserId()` in `src/server/auth-guard.ts`. Never trust a
-  client-supplied userId — `resolveServerUserId()` deliberately ignores it.
-- **Shared UI primitives — reuse these, do not re-implement them:**
-  - `components/inventory/wine-list-item.tsx` — the canonical wine row, with
-    `trailing` / `mediaBadge` / `extraBadge` / `footer` slots
-  - `components/wine/wine-detail-body.tsx` — the shared read-only detail
-    layout; per-context differences go through `actions` / `ratingSlot` /
-    `headerExtra` / `children`
-  - `components/ui/`: `StarRating`, `EmptyState`, `PageHeader`, plus
-    `CdScoreInline` in `components/community/community-score.tsx`
-
-## Database Models (Prisma)
-
-User, Wine, Wall, Cabinet, BuyListItem, WineHistory, CommunityWine,
-CommunityRating, BarcodeCache, WineMetadata, ApiKey, AIConfig, AiUsage,
-AiUsageLog, TasteProfileCache, Challenge, Badge, GuestSession, Feedback,
-AuditLog, ProcessedStripeEvent, BusinessLead, ValueSnapshot.
-See `prisma/schema.prisma` for the full schema.
-
-## Environment Variables
-
-Required for production: Firebase config (NEXT_PUBLIC_FIREBASE_*),
-FIREBASE_SERVICE_ACCOUNT_KEY, DATABASE_URL, ENCRYPTION_KEY,
-STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, GEMINI_API_KEY, ADMIN_EMAIL.
-
-`ENCRYPTION_KEY` (64 hex characters) encrypts AI provider keys and Home
-Assistant tokens at rest. If it is unset they are stored in plaintext.
-
-`.env.example` documents every variable the code actually reads, grouped by
-whether it is required. `.env.docker.example` is the compose equivalent.
-
-## Development Rules
-
-1. **Never commit secrets** (.env files, API keys, service account keys)
-2. **Always run `npx next build`, `npx tsc --noEmit`, and `npm test`** before pushing
-3. **Publishing = pushing to `master`.** `.github/workflows/docker-ghcr.yml`
-   builds and pushes `ghcr.io/tarkilhk/cellar-door:<short_sha>` and `:latest`
-   to GHCR (there is no Vercel deploy).
-4. **Database migrations:** Edit `prisma/schema.prisma` with non-destructive
-   changes (additive/nullable columns) — `docker-entrypoint.sh` runs
-   `prisma db push` without `--accept-data-loss` on container startup.
-5. **Prefer editing existing files** over creating new ones when possible
-6. **Test tier gating** — free users should see upgrade prompts, not broken features
-7. **Mobile-first responsive design** — test at both mobile and desktop widths
-8. **shadcn/ui components** live in `src/components/ui/` — use them over custom UI
+- **Auth choke point:** Server actions (`src/server/actions/`) must resolve
+  identity through `getAuthenticatedUserId()` / `resolveServerUserId()` in
+  `src/server/auth-guard.ts` — never trust a client-supplied `userId`.
+- **REST API v1 & Native MCP:** Scoped API keys (`read`, `inventory:write`,
+  `layout:write`) gate `/api/v1/*` and `/api/mcp` (`src/server/mcp/tools.ts`);
+  MCP additionally requires `mcpEnabled` on the key. Mutations use atomic
+  idempotency (`src/server/idempotency.ts`).
+- **Shared domain logic (single source of truth across Web, REST, and MCP):**
+  - Layout, zones, shelf labels, interleaving, and bottle-size fit:
+    `src/lib/cellar/layout.ts`
+  - Slot bounds, occupancy, bulk case allocation, and `FOR UPDATE` row locks:
+    `src/server/wine-shared.ts`
+  - Consumption snapshots, date parsing, and atomic history restore:
+    `src/server/wine-history-store.ts`
+  - Drinking-window parsing, validation, and readiness assessment:
+    `src/lib/drink-window.ts`
+  - AI provider router (runtime-configurable in `/admin`):
+    `src/lib/ai/provider-router.ts`
+- **Client data layer:** Client components call `src/lib/data.ts` (which wraps
+  server actions and dev mock mode). Test responsive layouts at mobile and
+  desktop widths.
+- **Shared UI primitives — reuse rather than re-implement:**
+  - `src/components/inventory/wine-list-item.tsx` (`trailing`, `mediaBadge`,
+    `extraBadge`, `footer` slots)
+  - `src/components/wine/wine-detail-body.tsx` (`actions`, `ratingSlot`,
+    `headerExtra`, `children` slots)
+  - `src/components/ui/`: shadcn/ui primitives plus `StarRating`, `EmptyState`,
+    `PageHeader`; community score via `CdScoreInline` in
+    `src/components/community/community-score.tsx`
 
 ## Button Hierarchy
 
-Every action button uses a semantic `Button` variant (`src/components/ui/button.tsx`)
-so users can parse a row of buttons by color at a glance. Never restyle a button
-with ad-hoc color classes — pick the variant that matches the action's meaning:
+Use semantic `Button` variants from `src/components/ui/button.tsx` sitewide
+instead of ad-hoc color classes:
 
 | Variant | Meaning | Examples |
 |---|---|---|
-| `default` (filled burgundy) | THE primary action of a view — at most one per view | Save, Submit, Mark Purchased |
+| `default` (filled burgundy) | Single primary action per view | Save, Submit, Mark Purchased |
 | `outline` | Neutral utilities | Edit, Duplicate, Share, Cancel |
-| `ai` (soft amber) | AI-powered actions (usually with a `Sparkles`/feature icon) | Enrich, Decant, Terroir Twins, AI scans |
-| `destructive` (soft red) | Anything that removes data | Remove, Remove Bottle, Delete, batch remove |
-| `ghost` | Low-emphasis inline controls | Collapse toggles, icon buttons in headers |
+| `ai` (soft amber) | AI-powered actions | Enrich, Decant, Terroir Twins, AI scans |
+| `destructive` (soft red) | Actions that remove data | Remove, Delete, Confirm removal |
+| `ghost` | Low-emphasis inline controls | Collapse toggles, reset links, icon buttons |
 
-**Selection tiles / pickers** (choose-one grids like the Remove-Wine reason
-picker, venue-type pills): each option shows its distinguishing accent color
-at ALL times (usually the icon), not only when selected. Selected state =
-that accent as border + background tint. A grid of identical monochrome
-tiles is exactly the "all buttons look the same" problem this guide exists
-to prevent.
+**Selection tiles / pickers** (e.g. remove-wine reason tiles): keep each
+option's distinguishing accent color visible on its icon at all times, and use
+that accent for border + background tint when selected.
 
-This applies SITEWIDE — any new button or picker, on any page or dialog,
-uses these variants. Never introduce ad-hoc color classes on a Button.
+## Verification Before Pushing
 
-## Release Checklist
+Run these checks before pushing to `master`:
 
-- [ ] `npx next build`, `npx tsc --noEmit`, and `npm test` pass with no errors
-- [ ] No hardcoded secrets in committed files
-- [ ] Any `prisma/schema.prisma` changes are safe for `prisma db push` (no data loss)
-- [ ] `.github/workflows/docker-ghcr.yml` builds and pushes the GHCR image cleanly
+1. `npx tsc --noEmit`
+2. `npm run lint` (0 errors)
+3. `npm test`
+4. `npx next build`
+5. When changing `prisma/schema.prisma`, transactions, or row locks: run
+   `tests/server/postgres-concurrency.test.ts` against a disposable Postgres
+   instance (`TEST_DATABASE_URL=...`) after `npx prisma db push`.
