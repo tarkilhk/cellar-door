@@ -6,8 +6,8 @@ Cellar Door is a wine collection management platform (web + mobile via Capacitor
 Users catalog, organize, rate, and track their wine collections with AI-powered
 analysis, community ratings, and visual cellar management.
 
-**Production URL:** https://mycellardoor.app
-**Company:** Golive Ready, LLC
+**Deployment:** Self-hosted Docker (`ghcr.io/tarkilhk/cellar-door`, single-user mode)
+**Upstream:** Cellar Door (Golive Ready, LLC)
 
 ## Tech Stack
 
@@ -28,8 +28,8 @@ analysis, community ratings, and visual cellar management.
   runtime in `/admin`, with keys encrypted at rest via `ENCRYPTION_KEY`.
 - **Mobile:** Capacitor (iOS/Android). **Online-only** — it loads a URL in a
   WebView, so a web deploy reaches the app with no rebuild.
-- **Hosting:** Vercel (hosted service) or Docker (`compose.yaml`) for
-  self-hosting.
+- **Hosting:** Self-hosted Docker (`compose.yaml`), built and published to GHCR
+  (`ghcr.io/tarkilhk/cellar-door`) via `.github/workflows/docker-ghcr.yml`.
 - **Styling:** Tailwind v4 + shadcn/ui components
 - **License:** AGPL-3.0 (GNU Affero General Public License v3; OSI open source,
   strong network copyleft — a modified version run as a network service must
@@ -111,13 +111,13 @@ whether it is required. `.env.docker.example` is the compose equivalent.
 ## Development Rules
 
 1. **Never commit secrets** (.env files, API keys, service account keys)
-2. **Always run `npx next build`** before deploying to catch type/build errors
-3. **Deploying = pushing to `master`.** Vercel's GitHub integration
-   auto-deploys to production, so a push ships to real users immediately —
-   there is no staging gate. Push a branch instead when you want a preview
-   deploy first. (`npx vercel --prod` also works but needs CLI auth and is
-   not the normal path.)
-4. **Database migrations:** Edit `prisma/schema.prisma`, then `npx prisma db push`
+2. **Always run `npx next build`, `npx tsc --noEmit`, and `npm test`** before pushing
+3. **Publishing = pushing to `master`.** `.github/workflows/docker-ghcr.yml`
+   builds and pushes `ghcr.io/tarkilhk/cellar-door:<short_sha>` and `:latest`
+   to GHCR (there is no Vercel deploy).
+4. **Database migrations:** Edit `prisma/schema.prisma` with non-destructive
+   changes (additive/nullable columns) — `docker-entrypoint.sh` runs
+   `prisma db push` without `--accept-data-loss` on container startup.
 5. **Prefer editing existing files** over creating new ones when possible
 6. **Test tier gating** — free users should see upgrade prompts, not broken features
 7. **Mobile-first responsive design** — test at both mobile and desktop widths
@@ -147,10 +147,9 @@ to prevent.
 This applies SITEWIDE — any new button or picker, on any page or dialog,
 uses these variants. Never introduce ad-hoc color classes on a Button.
 
-## Deployment Checklist
+## Release Checklist
 
-- [ ] `npx next build` passes with no errors
+- [ ] `npx next build`, `npx tsc --noEmit`, and `npm test` pass with no errors
 - [ ] No hardcoded secrets in committed files
-- [ ] New env vars added to Vercel if needed
-- [ ] Database migrations pushed if schema changed
-- [ ] `npx vercel --prod` deploys successfully
+- [ ] Any `prisma/schema.prisma` changes are safe for `prisma db push` (no data loss)
+- [ ] `.github/workflows/docker-ghcr.yml` builds and pushes the GHCR image cleanly
