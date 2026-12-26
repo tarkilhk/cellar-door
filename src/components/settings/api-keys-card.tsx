@@ -3,8 +3,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { Key, Plus, Trash2, Copy, Check, Lock, Eye, EyeOff, Bot } from "lucide-react";
 import { useTier } from "@/hooks/use-tier";
-import { useAuth } from "@/components/auth-provider";
-import { isSingleUserMode } from "@/lib/single-user";
 import {
   Card,
   CardContent,
@@ -36,8 +34,6 @@ const SCOPE_LABELS: Record<ApiKeyScope, string> = {
 
 export function ApiKeysCard() {
   const { can } = useTier();
-  const { getIdToken } = useAuth();
-  const singleUser = isSingleUserMode();
 
   const [keys, setKeys] = useState<ApiKeyInfo[]>([]);
   const [loading, setLoading] = useState(true);
@@ -51,7 +47,7 @@ export function ApiKeysCard() {
   const [enableMcp, setEnableMcp] = useState(false);
   const [revoking, setRevoking] = useState<string | null>(null);
 
-  const hasApiAccess = singleUser || can("apiAccess");
+  const hasApiAccess = can("apiAccess");
 
   const fetchKeys = useCallback(async () => {
     if (!hasApiAccess) {
@@ -59,10 +55,8 @@ export function ApiKeysCard() {
       return;
     }
     try {
-      const token = singleUser ? null : await getIdToken();
-      if (!singleUser && !token) return;
       const { listApiKeys } = await import("@/server/actions/api-keys");
-      const result = await listApiKeys(token);
+      const result = await listApiKeys();
       if ("keys" in result) {
         setKeys(result.keys);
       }
@@ -71,7 +65,7 @@ export function ApiKeysCard() {
     } finally {
       setLoading(false);
     }
-  }, [hasApiAccess, singleUser, getIdToken]);
+  }, [hasApiAccess]);
 
   useEffect(() => {
     fetchKeys();
@@ -83,14 +77,12 @@ export function ApiKeysCard() {
     setCopied(false);
     setShowKey(false);
     try {
-      const token = singleUser ? null : await getIdToken();
-      if (!singleUser && !token) return;
       const scopes: ApiKeyScope[] = ["read"];
       if (allowInventoryWrite) scopes.push("inventory:write");
       if (allowLayoutWrite) scopes.push("layout:write");
 
       const { generateApiKey } = await import("@/server/actions/api-keys");
-      const result = await generateApiKey(token, {
+      const result = await generateApiKey({
         name: keyName || undefined,
         scopes,
         mcpEnabled: enableMcp,
@@ -124,10 +116,8 @@ export function ApiKeysCard() {
     }
     setRevoking(keyId);
     try {
-      const token = singleUser ? null : await getIdToken();
-      if (!singleUser && !token) return;
       const { revokeApiKey } = await import("@/server/actions/api-keys");
-      const result = await revokeApiKey(token, keyId);
+      const result = await revokeApiKey(keyId);
       if (!result.success) {
         toast.error(result.error || "Failed to revoke key");
       } else {

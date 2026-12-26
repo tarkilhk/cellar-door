@@ -53,8 +53,9 @@ model User {
   buyList          BuyListItem[]
   history          WineHistory[]
   communityRatings CommunityRating[]
-  apiKeys          ApiKey[]
-  aiUsage          AiUsage[]
+  apiKeys             ApiKey[]
+  apiIdempotencyKeys  ApiIdempotencyKey[]
+  aiUsage             AiUsage[]
   feedback         Feedback[]
   guestSessions    GuestSession[]
   valueSnapshots   ValueSnapshot[]
@@ -108,6 +109,7 @@ model ApiKey {
 model ApiIdempotencyKey {
   id          String   @id @default(cuid())
   userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   key         String
   method      String
   path        String
@@ -117,6 +119,7 @@ model ApiIdempotencyKey {
   createdAt   DateTime @default(now())
 
   @@unique([userId, key, method, path])
+  @@index([userId])
   @@index([createdAt])
 }
 

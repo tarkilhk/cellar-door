@@ -209,8 +209,11 @@ NEXT_PUBLIC_DEFAULT_TIER=PREMIUM
 ```
 
 This acts as a tier floor on both the client and the server, so every
-feature is available without configuring Stripe at all. Leave the
-`STRIPE_*` vars blank.
+feature (including REST API and MCP access) is available without configuring
+Stripe at all. Feature entitlement is controlled solely by effective tier —
+not by authentication mode (`NEXT_PUBLIC_SINGLE_USER_MODE`) — so Settings,
+API key creation, and API/MCP requests all make the same access decision.
+Leave the `STRIPE_*` vars blank.
 
 ### 6. AI provider (recommended)
 

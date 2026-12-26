@@ -46,11 +46,11 @@ export class TierError extends Error {
  * floor: the user gets whichever tier is higher (DB or override).
  */
 const TIER_RANK: Record<Tier, number> = { FREE: 0, PRO: 1, PREMIUM: 2 };
-const DEFAULT_TIER: Tier =
-  (process.env.NEXT_PUBLIC_DEFAULT_TIER as Tier | undefined) &&
-  (process.env.NEXT_PUBLIC_DEFAULT_TIER as string) in TIER_RANK
-    ? (process.env.NEXT_PUBLIC_DEFAULT_TIER as Tier)
-    : "FREE";
+
+function getDefaultTier(): Tier {
+  const raw = process.env.NEXT_PUBLIC_DEFAULT_TIER;
+  return raw && raw in TIER_RANK ? (raw as Tier) : "FREE";
+}
 
 function maxTier(a: Tier, b: Tier): Tier {
   return TIER_RANK[a] >= TIER_RANK[b] ? a : b;
@@ -65,17 +65,18 @@ function currentYearMonth(): string {
 
 /** Get user tier from DB by userId, respecting env-var override */
 export async function getUserTier(userId: string): Promise<Tier> {
+  const defaultTier = getDefaultTier();
   try {
     const user = await prisma.user.findUnique({
       where: { id: userId },
       select: { tier: true },
     });
-    if (!user) return DEFAULT_TIER;
+    if (!user) return defaultTier;
     const dbTier = (user.tier as Tier) ?? "FREE";
-    return maxTier(dbTier, DEFAULT_TIER);
+    return maxTier(dbTier, defaultTier);
   } catch {
     // DB error — use default tier (FREE in production)
-    return DEFAULT_TIER;
+    return defaultTier;
   }
 }
 
@@ -86,15 +87,16 @@ export async function getUserTier(userId: string): Promise<Tier> {
 async function getTierAndTrial(
   userId: string
 ): Promise<{ tier: Tier; trialEndsAt: Date | null }> {
+  const defaultTier = getDefaultTier();
   try {
     const user = await prisma.user.findUnique({
       where: { id: userId },
       select: { tier: true, trialEndsAt: true },
     });
-    if (!user) return { tier: DEFAULT_TIER, trialEndsAt: null };
+    if (!user) return { tier: defaultTier, trialEndsAt: null };
     const dbTier = (user.tier as Tier) ?? "FREE";
     return {
-      tier: maxTier(dbTier, DEFAULT_TIER),
+      tier: maxTier(dbTier, defaultTier),
       trialEndsAt: user.trialEndsAt ?? null,
     };
   } catch {

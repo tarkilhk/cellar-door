@@ -35,6 +35,31 @@ echo "==> Syncing database schema..."
 attempt=0
 max=30
 while :; do
+  # Clean any pre-existing orphaned ApiIdempotencyKey rows before adding/verifying
+  # the ON DELETE CASCADE foreign key to User (no-op on fresh databases).
+  node -e '
+    const { Client } = require("pg");
+    (async () => {
+      const c = new Client({ connectionString: process.env.DATABASE_URL });
+      await c.connect();
+      try {
+        const reg = await c.query("SELECT to_regclass($1) AS k, to_regclass($2) AS u", [
+          "public.\"ApiIdempotencyKey\"",
+          "public.\"User\"",
+        ]);
+        if (reg.rows[0]?.k && reg.rows[0]?.u) {
+          const res = await c.query(
+            "DELETE FROM \"ApiIdempotencyKey\" WHERE \"userId\" NOT IN (SELECT id FROM \"User\")"
+          );
+          if (res.rowCount > 0) {
+            console.log(`==> Removed ${res.rowCount} orphaned ApiIdempotencyKey row(s) before schema sync`);
+          }
+        }
+      } finally {
+        await c.end();
+      }
+    })().catch(() => {});
+  '
   # Prisma 7 notes:
   #   * --skip-generate was removed (the client is already generated into
   #     the bundle at build time, so there is nothing to skip).

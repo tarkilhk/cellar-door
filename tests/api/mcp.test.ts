@@ -23,6 +23,9 @@ vi.mock("@/lib/single-user", () => ({
 
 vi.mock("@/lib/db", () => {
   const db = {
+    user: {
+      findUnique: vi.fn(async () => ({ tier: "PREMIUM" })),
+    },
     apiKey: {
       findUnique: vi.fn(async ({ where }: { where: { keyHash: string } }) =>
         state.keys.get(where.keyHash) ?? null

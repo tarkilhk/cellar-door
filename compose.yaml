@@ -59,8 +59,9 @@ services:
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-cellardoor}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-cellardoor}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
-      # Read server-side too, to resolve the implicit owner.
+      # Read server-side too, to resolve the implicit owner and tier floor.
       NEXT_PUBLIC_SINGLE_USER_MODE: ${NEXT_PUBLIC_SINGLE_USER_MODE:-}
+      NEXT_PUBLIC_DEFAULT_TIER: ${NEXT_PUBLIC_DEFAULT_TIER:-PREMIUM}
 
       # Auth (Firebase). See SELF-HOSTING.md — currently required for
       # multi-user sign-in.

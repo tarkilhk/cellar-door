@@ -4,7 +4,6 @@ import { getAdminAuth } from "@/lib/firebase-admin";
 import { NextResponse } from "next/server";
 import { getUserTier } from "@/server/tier-check";
 import { hasFeature } from "@/lib/tier";
-import { isSingleUserMode } from "@/lib/single-user";
 import type { ApiKeyScope } from "@/types/wine";
 
 export interface ApiUser {
@@ -72,9 +71,9 @@ export interface AuthOptions {
  *
  * - Always requires a valid, non-revoked, non-expired API key (even in single-user mode:
  *   anonymous access is never granted to the API or MCP endpoints).
- * - In hosted multi-user mode, requires an active tier with `apiAccess`.
- * - In self-hosted single-user mode, tier gating is skipped so the local owner can
- *   use API & MCP without a cloud subscription.
+ * - Requires an effective tier with `apiAccess` (`PREMIUM`, or self-hosted
+ *   `NEXT_PUBLIC_DEFAULT_TIER=PREMIUM`), consistent across Settings UI, key
+ *   creation, and API request authentication regardless of auth mode.
  * - Enforces fine-grained scopes (`read`, `inventory:write`, `layout:write`) and
  *   explicit `mcpEnabled` opt-in when requested.
  */
@@ -119,12 +118,9 @@ export async function authenticateApiKey(
     return { ok: false, response: apiError("API key has expired.", 401) };
   }
 
-  const singleUser = isSingleUserMode();
-  const effectiveTier = singleUser
-    ? "PREMIUM"
-    : await getUserTier(apiKey.user.id);
+  const effectiveTier = await getUserTier(apiKey.user.id);
 
-  if (!singleUser && !hasFeature(effectiveTier, "apiAccess")) {
+  if (!hasFeature(effectiveTier, "apiAccess")) {
     return {
       ok: false,
       response: apiError(

@@ -2,12 +2,10 @@
 
 import { randomBytes, createHash } from "crypto";
 import { prisma } from "@/lib/db";
-import { getAdminAuth } from "@/lib/firebase-admin";
 import { getUserTier } from "@/server/tier-check";
 import { hasFeature } from "@/lib/tier";
 import { logAudit } from "@/server/audit-log";
-import { isSingleUserMode } from "@/lib/single-user";
-import { ensureSingleUser, getAuthenticatedUserId } from "@/server/auth-guard";
+import { getAuthenticatedUserId } from "@/server/auth-guard";
 import type { ApiKeyScope } from "@/types/wine";
 
 const MAX_KEYS_PER_USER = 5;
@@ -22,35 +20,6 @@ function sanitizeScopes(scopes?: ApiKeyScope[]): ApiKeyScope[] {
     }
   }
   return Array.from(set);
-}
-
-/**
- * Resolve the owning Prisma User ID for API key management.
- * Supports both:
- *  - Self-hosted single-user mode (no Firebase login required)
- *  - Multi-user Firebase mode (verifies ID token, or falls back to verified session cookie)
- */
-async function resolveKeyOwner(idToken?: string | null): Promise<{ id: string } | { error: string }> {
-  if (isSingleUserMode()) {
-    const id = await ensureSingleUser();
-    return { id };
-  }
-
-  if (idToken) {
-    const auth = getAdminAuth();
-    if (!auth) return { error: "Authentication not configured." };
-    const decoded = await auth.verifyIdToken(idToken);
-    const user = await prisma.user.findUnique({
-      where: { firebaseUid: decoded.uid },
-      select: { id: true },
-    });
-    if (!user) return { error: "User not found." };
-    return { id: user.id };
-  }
-
-  const sessionUserId = await getAuthenticatedUserId();
-  if (!sessionUserId) return { error: "Unauthorized." };
-  return { id: sessionUserId };
 }
 
 export interface GenerateApiKeyOptions {
@@ -70,30 +39,30 @@ export interface ApiKeySummary {
 }
 
 /**
- * Generate a new scoped API key.
+ * Generate a new scoped API key for the authenticated user.
+ * Identity is resolved exclusively through `getAuthenticatedUserId()` in
+ * `src/server/auth-guard.ts`, and API entitlement follows the effective tier
+ * (`PREMIUM`, or self-hosted `NEXT_PUBLIC_DEFAULT_TIER=PREMIUM`).
  * Default permissions are read-only (`["read"]`) with MCP disabled unless opted in.
  * Returns the plaintext key (shown only once).
  */
 export async function generateApiKey(
-  idToken?: string | null,
   nameOrOptions?: string | GenerateApiKeyOptions
 ): Promise<
   | { key: string; id: string; prefix: string; scopes: ApiKeyScope[]; mcpEnabled: boolean }
   | { error: string }
 > {
   try {
-    const owner = await resolveKeyOwner(idToken);
-    if ("error" in owner) return owner;
+    const userId = await getAuthenticatedUserId();
+    if (!userId) return { error: "Unauthorized." };
 
-    if (!isSingleUserMode()) {
-      const tier = await getUserTier(owner.id);
-      if (!hasFeature(tier, "apiAccess")) {
-        return { error: "API access requires Cellar Pro (PREMIUM) subscription." };
-      }
+    const tier = await getUserTier(userId);
+    if (!hasFeature(tier, "apiAccess")) {
+      return { error: "API access requires Cellar Pro (PREMIUM) subscription." };
     }
 
     const existingCount = await prisma.apiKey.count({
-      where: { userId: owner.id },
+      where: { userId },
     });
 
     if (existingCount >= MAX_KEYS_PER_USER) {
@@ -115,7 +84,7 @@ export async function generateApiKey(
 
     const apiKey = await prisma.apiKey.create({
       data: {
-        userId: owner.id,
+        userId,
         name,
         keyHash,
         prefix,
@@ -124,7 +93,7 @@ export async function generateApiKey(
       },
     });
 
-    void logAudit(owner.id, "apikey.create", prefix, { name, scopes, mcpEnabled });
+    void logAudit(userId, "apikey.create", prefix, { name, scopes, mcpEnabled });
 
     return { key: plaintext, id: apiKey.id, prefix, scopes, mcpEnabled };
   } catch (err) {
@@ -138,15 +107,13 @@ export async function generateApiKey(
  * List all API keys for the authenticated user.
  * Never returns the full key or hash.
  */
-export async function listApiKeys(
-  idToken?: string | null
-): Promise<{ keys: ApiKeySummary[] } | { error: string }> {
+export async function listApiKeys(): Promise<{ keys: ApiKeySummary[] } | { error: string }> {
   try {
-    const owner = await resolveKeyOwner(idToken);
-    if ("error" in owner) return owner;
+    const userId = await getAuthenticatedUserId();
+    if (!userId) return { error: "Unauthorized." };
 
     const keys = await prisma.apiKey.findMany({
-      where: { userId: owner.id },
+      where: { userId },
       select: {
         id: true,
         name: true,
@@ -178,18 +145,17 @@ export async function listApiKeys(
 }
 
 /**
- * Revoke (delete) an API key.
+ * Revoke (delete) an API key owned by the authenticated user.
  */
 export async function revokeApiKey(
-  idToken: string | null | undefined,
   keyId: string
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const owner = await resolveKeyOwner(idToken);
-    if ("error" in owner) return { success: false, error: owner.error };
+    const userId = await getAuthenticatedUserId();
+    if (!userId) return { success: false, error: "Unauthorized." };
 
     const apiKey = await prisma.apiKey.findFirst({
-      where: { id: keyId, userId: owner.id },
+      where: { id: keyId, userId },
     });
 
     if (!apiKey) {
@@ -200,7 +166,7 @@ export async function revokeApiKey(
       where: { id: keyId },
     });
 
-    void logAudit(owner.id, "apikey.delete", apiKey.prefix, { name: apiKey.name });
+    void logAudit(userId, "apikey.delete", apiKey.prefix, { name: apiKey.name });
 
     return { success: true };
   } catch (err) {
