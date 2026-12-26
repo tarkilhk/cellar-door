@@ -391,4 +391,106 @@ describeLive("Real PostgreSQL concurrency, atomicity, fit, and validation probes
     expect(moved.row).toBe(0);
     expect(moved.col).toBe(0);
   });
+
+  it("Issue #24: MCP store and move respect per-case capacity in multi-case bulk bins (including concurrency) while keeping loose bins unnumbered", async () => {
+    const { executeMcpTool } = await import("@/server/mcp/tools");
+
+    const wall = await prisma.wall.create({ data: { userId, name: "Multi-Case Wall" } });
+    const cab = await prisma.cabinet.create({
+      data: {
+        userId,
+        wallId: wall.id,
+        name: "Case Storage",
+        rows: 2,
+        cols: 4,
+        depth: 1,
+        storageRows: [
+          { row: 0, name: "Two 6-Packs", type: "bulk", capacity: 12, boxes: [6, 6] },
+          { row: 1, name: "Loose Bin", type: "bulk", capacity: 12 },
+        ],
+      },
+    });
+
+    const apiUser = {
+      id: userId,
+      email: "pg-probe@example.com",
+      tier: "PREMIUM",
+      keyId: "k-cases",
+      scopes: ["read", "inventory:write", "layout:write"] as ("read" | "inventory:write" | "layout:write")[],
+      mcpEnabled: true,
+    };
+
+    // 7 bottles stored concurrently into the two 6-bottle cases with col omitted
+    const names = Array.from({ length: 7 }, (_, i) => `Case Wine ${i + 1}`);
+    const results = await Promise.all(
+      names.map((name) =>
+        executeMcpTool(apiUser, "cellar_store_bottle", {
+          name,
+          cabinetId: cab.id,
+          row: 0,
+        })
+      )
+    );
+    for (const r of results) {
+      expect(r.isError).toBeFalsy();
+    }
+
+    // Reload persisted rows and group by case (Case 1: 0..5, Case 2: 6..11)
+    const persisted = await prisma.wine.findMany({
+      where: { userId, cabinetId: cab.id, row: 0 },
+      orderBy: { name: "asc" },
+    });
+    expect(persisted).toHaveLength(7);
+    expect(persisted.map((w) => w.name).sort()).toEqual([...names].sort());
+
+    const case1 = persisted.filter((w) => (w.col ?? 0) >= 0 && (w.col ?? 0) < 6);
+    const case2 = persisted.filter((w) => (w.col ?? 0) >= 6 && (w.col ?? 0) < 12);
+    expect(case1).toHaveLength(6);
+    expect(case2).toHaveLength(1);
+
+    // Move an existing slotted/unplaced bottle into row 0 with explicit col=0 (full Case 1) -> must reject and preserve original location
+    const otherCab = await prisma.cabinet.create({
+      data: { userId, wallId: wall.id, name: "Source Rack", rows: 1, cols: 2, depth: 1 },
+    });
+    const mover = await prisma.wine.create({
+      data: { userId, cabinetId: otherCab.id, name: "Mover Wine", row: 0, col: 1, depth: 0 },
+    });
+
+    const rejectedMove = await executeMcpTool(apiUser, "cellar_move_bottle", {
+      bottleId: mover.id,
+      cabinetId: cab.id,
+      row: 0,
+      col: 0,
+    });
+    expect(rejectedMove.isError).toBe(true);
+    const afterRejected = await prisma.wine.findUnique({ where: { id: mover.id } });
+    expect(afterRejected?.cabinetId).toBe(otherCab.id);
+    expect(afterRejected?.row).toBe(0);
+    expect(afterRejected?.col).toBe(1);
+
+    // Move with col omitted -> lands in available Case 2 (col 6..11)
+    const okMove = await executeMcpTool(apiUser, "cellar_move_bottle", {
+      bottleId: mover.id,
+      cabinetId: cab.id,
+      row: 0,
+    });
+    expect(okMove.isError).toBeFalsy();
+    const afterMove = await prisma.wine.findUnique({ where: { id: mover.id } });
+    expect(afterMove?.cabinetId).toBe(cab.id);
+    expect(afterMove?.row).toBe(0);
+    expect(afterMove?.col).toBeGreaterThanOrEqual(6);
+    expect(afterMove?.col).toBeLessThan(12);
+
+    // Loose bulk bin (no boxes) stays unnumbered (col=0)
+    const looseRes = await executeMcpTool(apiUser, "cellar_store_bottle", {
+      name: "Loose Bottle 1",
+      cabinetId: cab.id,
+      row: 1,
+    });
+    expect(looseRes.isError).toBeFalsy();
+    const looseRow = await prisma.wine.findFirst({
+      where: { userId, cabinetId: cab.id, row: 1, name: "Loose Bottle 1" },
+    });
+    expect(looseRow?.col).toBe(0);
+  });
 });

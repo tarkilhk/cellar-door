@@ -10,6 +10,7 @@
 
 import { prisma } from "@/lib/db";
 import type { Prisma } from "@/generated/prisma/client";
+import { allocateBulkColumn } from "@/lib/cellar-utils";
 
 /** Fields that describe the wine itself (not bottle-specific like location or notes). */
 export const SHARED_WINE_FIELDS = [
@@ -195,6 +196,7 @@ export async function checkSlotPlacementAvailable(
   tx: {
     wine: {
       findFirst?: typeof prisma.wine.findFirst;
+      findMany?: typeof prisma.wine.findMany;
       count?: typeof prisma.wine.count;
     };
   },
@@ -253,9 +255,17 @@ export async function checkSlotPlacementAvailable(
   if (sr) {
     const boxes = Array.isArray(sr.boxes) ? sr.boxes : [];
     const totalBoxCap = boxes.reduce((sum, b) => sum + b, 0);
+    const looseCap = Math.max(0, sr.capacity - totalBoxCap);
+    if (col != null && col < 0) {
+      return {
+        ok: false,
+        code: "OUT_OF_BOUNDS",
+        error: `Column ${col} is outside bulk bin '${sr.name}'.`,
+      };
+    }
     // Reject out-of-range columns on case-only bulk bins so bottles can never
     // be placed outside the visible case capacity.
-    if (totalBoxCap > 0 && sr.capacity <= totalBoxCap && col != null) {
+    if (totalBoxCap > 0 && looseCap <= 0 && col != null) {
       if (col < 0 || col >= totalBoxCap) {
         return {
           ok: false,
@@ -264,6 +274,60 @@ export async function checkSlotPlacementAvailable(
         };
       }
     }
+
+    if (boxes.length > 0 && typeof tx.wine.findMany === "function") {
+      const existingInRow = await tx.wine.findMany({
+        where: {
+          userId,
+          cabinetId: cabinet.id,
+          row,
+          ...(excludeWineId ? { id: { not: excludeWineId } } : {}),
+        },
+        select: { col: true },
+      });
+      if (existingInRow.length >= sr.capacity) {
+        return {
+          ok: false,
+          code: "BIN_FULL",
+          error: `Bulk bin '${sr.name}' is full (${existingInRow.length}/${sr.capacity}).`,
+        };
+      }
+      if (col != null) {
+        if (col < totalBoxCap) {
+          let start = 0;
+          for (let i = 0; i < boxes.length; i++) {
+            const boxSize = boxes[i];
+            const end = start + boxSize;
+            if (col >= start && col < end) {
+              const caseUsed = existingInRow.filter((w) => {
+                const c = w.col ?? 0;
+                return c >= start && c < end;
+              }).length;
+              if (caseUsed >= boxSize) {
+                return {
+                  ok: false,
+                  code: "BIN_FULL",
+                  error: `Case ${i + 1} in bulk bin '${sr.name}' is full (${caseUsed}/${boxSize}). Choose another case or omit col to use an available case.`,
+                };
+              }
+              break;
+            }
+            start = end;
+          }
+        } else if (looseCap > 0) {
+          const looseUsed = existingInRow.filter((w) => (w.col ?? 0) >= totalBoxCap).length;
+          if (looseUsed >= looseCap) {
+            return {
+              ok: false,
+              code: "BIN_FULL",
+              error: `Loose space in bulk bin '${sr.name}' is full (${looseUsed}/${looseCap}).`,
+            };
+          }
+        }
+      }
+      return { ok: true, isBulk: true };
+    }
+
     if (typeof tx.wine.count === "function") {
       const used = await tx.wine.count({
         where: {
@@ -307,6 +371,42 @@ export async function checkSlotPlacementAvailable(
   }
 
   return { ok: true, isBulk: false };
+}
+
+/**
+ * Resolve the persisted `col` for a bulk-bin placement inside a locked transaction.
+ * - Loose-only bulk bins (no `boxes`) stay unnumbered (`col = 0`) when `col` is omitted.
+ * - Case/mixed bulk bins (`boxes` defined) allocate an open column in an available
+ *   case (or loose area) under lock when `col` is omitted; returns `null` if full.
+ * - Explicit `requestedCol` is preserved so `checkSlotPlacementAvailable` validates it.
+ */
+export async function resolveBulkPlacementColInTx(
+  tx: {
+    wine: {
+      findMany?: typeof prisma.wine.findMany;
+    };
+  },
+  userId: string,
+  cabinetId: string,
+  row: number,
+  sr: StorageRow,
+  requestedCol: number | null | undefined,
+  excludeWineId?: string
+): Promise<number | null> {
+  if (requestedCol != null) return requestedCol;
+  const boxes = Array.isArray(sr.boxes) ? sr.boxes : [];
+  if (boxes.length === 0) return 0;
+  if (typeof tx.wine.findMany !== "function") return 0;
+  const existingInRow = await tx.wine.findMany({
+    where: {
+      userId,
+      cabinetId,
+      row,
+      ...(excludeWineId ? { id: { not: excludeWineId } } : {}),
+    },
+    select: { col: true },
+  });
+  return allocateBulkColumn(sr, existingInRow);
 }
 
 /**

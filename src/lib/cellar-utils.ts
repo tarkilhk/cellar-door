@@ -89,29 +89,54 @@ export function allocateBulkColumn(
   existingWinesInRow: Array<{ col: number | null }>
 ): number | null {
   if (existingWinesInRow.length >= storageRow.capacity) return null;
-  const boxes = storageRow.boxes ?? [];
+  const boxes = Array.isArray(storageRow.boxes) ? storageRow.boxes : [];
   const totalBoxCap = boxes.reduce((sum, b) => sum + b, 0);
-  const looseCap = storageRow.capacity - totalBoxCap;
+  const looseCap = Math.max(0, storageRow.capacity - totalBoxCap);
   const usedCols = new Set(
     existingWinesInRow
       .map((w) => w.col)
       .filter((c): c is number => c !== null && c !== undefined)
   );
 
-  // Case-only bulk bin: only columns inside [0, totalBoxCap) are visible in cases.
-  if (totalBoxCap > 0 && looseCap <= 0) {
-    for (let c = 0; c < totalBoxCap; c++) {
-      if (!usedCols.has(c)) return c;
+  // Pick a column inside the first case that still has remaining capacity
+  // (counting by per-case occupancy so legacy duplicate cols cannot overfill a case).
+  const findOpenCaseCol = (): number | null => {
+    let start = 0;
+    for (const boxSize of boxes) {
+      const end = start + boxSize;
+      const inCase = existingWinesInRow.filter((w) => {
+        const c = w.col ?? 0;
+        return c >= start && c < end;
+      }).length;
+      if (inCase < boxSize) {
+        for (let c = start; c < end; c++) {
+          if (!usedCols.has(c)) return c;
+        }
+        return start;
+      }
+      start = end;
     }
     return null;
+  };
+
+  // Case-only bulk bin: only columns inside [0, totalBoxCap) are visible in cases.
+  if (totalBoxCap > 0 && looseCap <= 0) {
+    return findOpenCaseCol();
   }
 
-  // Mixed or loose-only bin: prefer loose area [totalBoxCap, capacity), then any open case slot.
-  for (let c = totalBoxCap; c < storageRow.capacity; c++) {
-    if (!usedCols.has(c)) return c;
+  // Mixed or loose-only bin: prefer loose area [totalBoxCap, capacity) while loose
+  // capacity remains, then fall back to any open case slot.
+  const looseCount =
+    totalBoxCap > 0
+      ? existingWinesInRow.filter((w) => (w.col ?? 0) >= totalBoxCap).length
+      : existingWinesInRow.length;
+  if (looseCount < looseCap) {
+    for (let c = totalBoxCap; c < storageRow.capacity; c++) {
+      if (!usedCols.has(c)) return c;
+    }
   }
-  for (let c = 0; c < totalBoxCap; c++) {
-    if (!usedCols.has(c)) return c;
+  if (totalBoxCap > 0) {
+    return findOpenCaseCol();
   }
   return null;
 }

@@ -41,6 +41,7 @@ import {
   checkSlotPlacementAvailable,
   lockCabinetForUpdate,
   lockWineForUpdate,
+  resolveBulkPlacementColInTx,
   slotBoundsError,
 } from "@/server/wine-shared";
 import { wineHistoryData } from "@/server/wine-history-store";
@@ -1223,7 +1224,9 @@ async function handleStoreBottle(
     }
 
     if (sr) {
-      resolvedCol = 0;
+      // Keep explicit col (if provided) for per-case validation, or leave null
+      // to allocate an open case/loose slot under the cabinet lock.
+      resolvedCol = col;
       resolvedDepth = 0;
       resolvedOrientation = null;
     } else {
@@ -1278,6 +1281,7 @@ async function handleStoreBottle(
         }
       }
 
+      let finalCol = resolvedCol;
       if (cabinetId) {
         const liveCab = await tx.cabinet.findFirst({
           where: { id: cabinetId, userId },
@@ -1285,9 +1289,33 @@ async function handleStoreBottle(
         if (!liveCab) {
           throw new McpTxAbort(`Section '${cabinetId}' not found.`, "NOT_FOUND");
         }
+        const liveStorageRows = Array.isArray(liveCab.storageRows)
+          ? (liveCab.storageRows as unknown as StorageRow[])
+          : [];
+        const liveSr =
+          resolvedRow != null
+            ? liveStorageRows.find((s) => s.row === resolvedRow)
+            : undefined;
+        if (liveSr && resolvedRow != null) {
+          const allocated = await resolveBulkPlacementColInTx(
+            tx,
+            userId,
+            liveCab.id,
+            resolvedRow,
+            liveSr,
+            resolvedCol
+          );
+          if (allocated === null) {
+            throw new McpTxAbort(
+              `Bulk bin '${liveSr.name}' is full.`,
+              "BIN_FULL"
+            );
+          }
+          finalCol = allocated;
+        }
         const check = await checkSlotPlacementAvailable(tx, userId, liveCab, {
           row: resolvedRow,
-          col: resolvedCol,
+          col: finalCol,
           depth: resolvedDepth,
           bottleSize,
           checkFit: true,
@@ -1315,7 +1343,7 @@ async function handleStoreBottle(
           price: typeof args.price === "number" ? args.price : null,
           notes: typeof args.notes === "string" ? args.notes.trim() : "",
           row: resolvedRow,
-          col: resolvedCol,
+          col: finalCol,
           depth: resolvedDepth,
           orientation: resolvedOrientation,
           tastingNotes: Prisma.JsonNull,
@@ -1764,10 +1792,34 @@ async function handleMoveBottle(
         );
       }
 
+      const liveStorageRows = Array.isArray(liveCab.storageRows)
+        ? (liveCab.storageRows as unknown as StorageRow[])
+        : [];
+      const liveSr = liveStorageRows.find((s) => s.row === targetRow);
+      let finalCol = targetCol;
+      if (liveSr) {
+        const allocated = await resolveBulkPlacementColInTx(
+          tx,
+          userId,
+          liveCab.id,
+          targetRow,
+          liveSr,
+          targetCol,
+          bottleId
+        );
+        if (allocated === null) {
+          throw new McpTxAbort(
+            `Bulk bin '${liveSr.name}' is full.`,
+            "BIN_FULL"
+          );
+        }
+        finalCol = allocated;
+      }
+
       const check = await checkSlotPlacementAvailable(tx, userId, liveCab, {
         row: targetRow,
-        col: sr ? 0 : targetCol,
-        depth: sr ? 0 : targetDepth,
+        col: finalCol,
+        depth: liveSr ? 0 : targetDepth,
         bottleSize,
         excludeWineId: bottleId,
         checkFit: true,
@@ -1781,8 +1833,8 @@ async function handleMoveBottle(
       const destData = {
         cabinetId: targetCab.id,
         row: targetRow,
-        col: sr ? 0 : targetCol,
-        depth: sr ? 0 : targetDepth,
+        col: finalCol,
+        depth: liveSr ? 0 : targetDepth,
         orientation: finalOrientation,
       };
 
