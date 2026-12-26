@@ -20,6 +20,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
@@ -34,7 +35,21 @@ interface ConsumeWineDialogProps {
   wine: Wine;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onConsume: (wineId: string, reason: string, rating?: number | null, notes?: string) => Promise<void>;
+  onConsume: (
+    wineId: string,
+    reason: string,
+    rating?: number | null,
+    notes?: string,
+    removedAt?: string
+  ) => Promise<void>;
+}
+
+function getLocalTodayDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
 }
 
 // ids and labels come from REMOVAL_REASONS so a new reason added there shows
@@ -61,24 +76,39 @@ export function ConsumeWineDialog({
   const [rating, setRating] = useState<number | null>(null);
   const [rateDialogOpen, setRateDialogOpen] = useState(false);
   const [notes, setNotes] = useState("");
+  const [today, setToday] = useState<string>(() => getLocalTodayDate());
+  const [consumedDate, setConsumedDate] = useState<string>(() => getLocalTodayDate());
 
   // The pages that mount this dialog drive `open` themselves, so the Dialog
   // fires no onOpenChange of its own for an open — reset here instead, or a
   // cancelled removal pre-fills the next wine's dialog with the previous
-  // wine's reason, rating and notes.
+  // wine's reason, rating, date and notes.
   useEffect(() => {
     if (!open) return;
+    const currentToday = getLocalTodayDate();
     setReason("");
     setRating(null);
     setRateDialogOpen(false);
     setNotes("");
+    setToday(currentToday);
+    setConsumedDate(currentToday);
   }, [open, wine.id]);
 
+  const isFutureDate = consumedDate !== "" && consumedDate > today;
+  const isBackdated = consumedDate !== "" && consumedDate < today;
+
   const handleConfirm = async () => {
-    if (!reason) return;
+    if (!reason || isFutureDate) return;
     setSaving(true);
     try {
-      await onConsume(wine.id, reason, rating, notes.trim() || undefined);
+      const backdatedValue = isBackdated ? consumedDate : undefined;
+      await onConsume(
+        wine.id,
+        reason,
+        rating,
+        notes.trim() || undefined,
+        backdatedValue
+      );
       onOpenChange(false);
     } finally {
       setSaving(false);
@@ -196,6 +226,37 @@ export function ConsumeWineDialog({
             }}
           />
 
+          {/* Date (optional backdating) */}
+          <div className="grid gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="consume-date">Date</Label>
+              {isBackdated && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-auto px-1.5 py-0.5 text-xs text-muted-foreground"
+                  onClick={() => setConsumedDate(today)}
+                >
+                  Reset to today
+                </Button>
+              )}
+            </div>
+            <Input
+              id="consume-date"
+              type="date"
+              max={today}
+              value={consumedDate}
+              onChange={(e) => setConsumedDate(e.target.value)}
+              aria-invalid={isFutureDate || undefined}
+            />
+            {isFutureDate && (
+              <p role="alert" className="text-xs text-destructive">
+                Date cannot be in the future. Choose today or an earlier date.
+              </p>
+            )}
+          </div>
+
           {/* Notes */}
           <div className="grid gap-2">
             <Label htmlFor="consume-notes">Notes (optional)</Label>
@@ -220,7 +281,7 @@ export function ConsumeWineDialog({
           <Button
             variant="destructive"
             onClick={handleConfirm}
-            disabled={saving || !reason}
+            disabled={saving || !reason || isFutureDate}
           >
             {saving ? "Saving..." : "Confirm"}
           </Button>

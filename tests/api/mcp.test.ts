@@ -10,9 +10,72 @@ const state = vi.hoisted(() => ({
   idempotency: new Map<string, { statusCode: number; response: unknown; requestHash?: string }>(),
   keys: new Map<string, Record<string, unknown>>(),
   idSeq: 1,
+  failNextWineCreate: false,
+  txQueue: Promise.resolve(),
 }));
 
 const nextId = (p: string) => `${p}_${state.idSeq++}`;
+
+function matchesHistoryClause(
+  row: Record<string, unknown>,
+  clause: Record<string, unknown>
+): boolean {
+  for (const [key, cond] of Object.entries(clause)) {
+    if (cond === undefined) continue;
+    if (key === "AND") {
+      const list = Array.isArray(cond) ? cond : [cond];
+      if (!list.every((sub) => matchesHistoryClause(row, sub as Record<string, unknown>))) {
+        return false;
+      }
+      continue;
+    }
+    if (key === "OR") {
+      const list = Array.isArray(cond) ? cond : [cond];
+      if (!list.some((sub) => matchesHistoryClause(row, sub as Record<string, unknown>))) {
+        return false;
+      }
+      continue;
+    }
+    const val = row[key];
+    if (cond && typeof cond === "object" && !(cond instanceof Date)) {
+      const obj = cond as Record<string, unknown>;
+      if ("equals" in obj) {
+        if (obj.mode === "insensitive") {
+          if (String(val ?? "").toLowerCase() !== String(obj.equals).toLowerCase()) return false;
+        } else if (val !== obj.equals) {
+          return false;
+        }
+      }
+      if ("contains" in obj) {
+        const needle = String(obj.contains);
+        const hay = String(val ?? "");
+        if (obj.mode === "insensitive") {
+          if (!hay.toLowerCase().includes(needle.toLowerCase())) return false;
+        } else if (!hay.includes(needle)) {
+          return false;
+        }
+      }
+      if ("gte" in obj) {
+        if (!(val instanceof Date) || val.getTime() < (obj.gte as Date).getTime()) return false;
+      }
+      if ("lte" in obj) {
+        if (!(val instanceof Date) || val.getTime() > (obj.lte as Date).getTime()) return false;
+      }
+      if ("lt" in obj) {
+        if (val instanceof Date && obj.lt instanceof Date) {
+          if (!(val.getTime() < obj.lt.getTime())) return false;
+        } else if (!(String(val ?? "") < String(obj.lt))) {
+          return false;
+        }
+      }
+    } else if (val instanceof Date && cond instanceof Date) {
+      if (val.getTime() !== cond.getTime()) return false;
+    } else if (val !== cond) {
+      return false;
+    }
+  }
+  return true;
+}
 
 vi.mock("@/lib/single-user", () => ({
   isSingleUserMode: () => true,
@@ -94,6 +157,7 @@ vi.mock("@/lib/db", () => {
       findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) =>
         state.wines.filter((w) => {
           if (where.userId && w.userId !== where.userId) return false;
+          if (typeof where.id === "string" && w.id !== where.id) return false;
           if (typeof where.cabinetId === "string" && w.cabinetId !== where.cabinetId) return false;
           if (where.cabinetId && typeof where.cabinetId === "object" && "not" in where.cabinetId) {
             if (w.cabinetId == null) return false;
@@ -133,13 +197,48 @@ vi.mock("@/lib/db", () => {
         ).length
       ),
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
-        const w = { id: nextId("wine"), addedAt: new Date(), updatedAt: new Date(), ...data };
+        if (state.failNextWineCreate) {
+          state.failNextWineCreate = false;
+          throw new Error("Simulated DB failure on wine.create");
+        }
+        const now = new Date();
+        const w = {
+          id: nextId("wine"),
+          winery: "",
+          region: "",
+          country: "",
+          grapeVariety: "",
+          userRating: null,
+          price: null,
+          retailPrice: null,
+          retailPriceUpdatedAt: null,
+          imageUrl: "",
+          notes: "",
+          description: "",
+          foodPairings: "",
+          alcohol: "",
+          disposition: "",
+          drinkWindow: "",
+          tags: [],
+          sparkling: false,
+          bottleSize: "standard",
+          cabinetId: null,
+          row: null,
+          col: null,
+          depth: 0,
+          orientation: null,
+          addedAt: now,
+          updatedAt: now,
+          ...data,
+        };
         state.wines.push(w);
         return w;
       }),
       update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
         const w = state.wines.find((x) => x.id === where.id)!;
-        Object.assign(w, data);
+        const prevMs = w.updatedAt instanceof Date ? w.updatedAt.getTime() : 0;
+        const nextMs = Math.max(Date.now(), prevMs + 1);
+        Object.assign(w, data, { updatedAt: new Date(nextMs) });
         return w;
       }),
       delete: vi.fn(async ({ where }: { where: { id: string } }) => {
@@ -162,14 +261,88 @@ vi.mock("@/lib/db", () => {
       }),
     },
     wineHistory: {
+      findMany: vi.fn(async ({ where, take }: { where?: Record<string, unknown>; take?: number }) => {
+        const matched = state.history
+          .filter((h) => !where || matchesHistoryClause(h, where))
+          .slice()
+          .sort((a, b) => {
+            const ta = (a.removedAt as Date).getTime();
+            const tb = (b.removedAt as Date).getTime();
+            if (tb !== ta) return tb - ta;
+            return String(b.id).localeCompare(String(a.id));
+          });
+        return typeof take === "number" ? matched.slice(0, take) : matched;
+      }),
+      findFirst: vi.fn(async ({ where }: { where: Record<string, unknown> }) =>
+        state.history.find((h) => matchesHistoryClause(h, where)) ?? null
+      ),
+      count: vi.fn(async ({ where }: { where?: Record<string, unknown> }) =>
+        state.history.filter((h) => !where || matchesHistoryClause(h, where)).length
+      ),
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
-        const h = { id: nextId("hist"), ...data };
+        const h = {
+          id: nextId("hist"),
+          removedAt: new Date(),
+          consumeRating: null,
+          consumeNotes: "",
+          rating: null,
+          description: "",
+          foodPairings: "",
+          alcohol: "",
+          disposition: "",
+          drinkWindow: "",
+          sparkling: null,
+          bottleSize: null,
+          notes: null,
+          wasPlaced: null,
+          cabinetId: null,
+          row: null,
+          col: null,
+          depth: null,
+          orientation: null,
+          ...data,
+        };
         state.history.push(h);
         return h;
       }),
+      delete: vi.fn(async ({ where }: { where: { id: string } }) => {
+        const before = state.history.length;
+        state.history = state.history.filter((h) => h.id !== where.id);
+        if (state.history.length === before) {
+          throw Object.assign(new Error("Not found"), { code: "P2025" });
+        }
+        return {};
+      }),
+      deleteMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+        const before = state.history.length;
+        state.history = state.history.filter((h) => !matchesHistoryClause(h, where));
+        return { count: before - state.history.length };
+      }),
     },
     $transaction: vi.fn(async (arg: unknown) => {
-      if (typeof arg === "function") return arg(db);
+      if (typeof arg === "function") {
+        // Serialize interactive mock transactions like Postgres row locks so
+        // concurrent rollback of tx2 cannot clobber tx1's committed state.
+        const run = async () => {
+          const snapWines = state.wines.map((w) => ({ ...w }));
+          const snapHistory = state.history.map((h) => ({ ...h }));
+          const snapIdem = new Map(state.idempotency);
+          try {
+            return await arg(db);
+          } catch (err) {
+            state.wines = snapWines;
+            state.history = snapHistory;
+            state.idempotency = snapIdem;
+            throw err;
+          }
+        };
+        const resultPromise = state.txQueue.then(run, run);
+        state.txQueue = resultPromise.then(
+          () => undefined,
+          () => undefined
+        );
+        return resultPromise;
+      }
       return Promise.all(arg as Promise<unknown>[]);
     }),
   };
@@ -265,12 +438,14 @@ beforeEach(() => {
       orientation: null,
       price: 45,
       retailPrice: 55,
+      retailPriceUpdatedAt: null,
       imageUrl: "",
       description: "",
       foodPairings: "",
       alcohol: "13.5%",
       aiRatings: null,
-      addedAt: new Date(),
+      addedAt: new Date("2026-01-01T00:00:00Z"),
+      updatedAt: new Date("2026-01-01T00:00:00Z"),
     },
     {
       id: "b_rioja_mag",
@@ -296,12 +471,14 @@ beforeEach(() => {
       orientation: null,
       price: 110,
       retailPrice: 130,
+      retailPriceUpdatedAt: null,
       imageUrl: "",
       description: "",
       foodPairings: "",
       alcohol: "13.5%",
       aiRatings: null,
-      addedAt: new Date(),
+      addedAt: new Date("2026-01-02T00:00:00Z"),
+      updatedAt: new Date("2026-01-02T00:00:00Z"),
     },
     {
       id: "b_italian_on_spain",
@@ -327,23 +504,27 @@ beforeEach(() => {
       orientation: null,
       price: null,
       retailPrice: null,
+      retailPriceUpdatedAt: null,
       imageUrl: "",
       description: "",
       foodPairings: "",
       alcohol: "",
       aiRatings: null,
-      addedAt: new Date(),
+      addedAt: new Date("2026-01-03T00:00:00Z"),
+      updatedAt: new Date("2026-01-03T00:00:00Z"),
     },
   ];
   state.history = [];
   state.idempotency.clear();
   state.keys.clear();
   state.idSeq = 1;
+  state.failNextWineCreate = false;
 
   registerKey("cd_rest_only", "u1", ["read", "inventory:write"], false);
   registerKey("cd_mcp_ro", "u1", ["read"], true);
   registerKey("cd_mcp_inv", "u1", ["read", "inventory:write"], true);
   registerKey("cd_mcp_full", "u1", ["read", "inventory:write", "layout:write"], true);
+  registerKey("cd_mcp_u2", "u2", ["read", "inventory:write"], true);
 });
 
 describe("Native MCP Server (Issue #2)", () => {
@@ -538,5 +719,988 @@ describe("Native MCP Server (Issue #2)", () => {
     expect(staleDepth.body.result.structuredContent.code).toBe("STALE_STATE");
     expect(state.wines.some((w) => w.id === "b_rioja_std")).toBe(true);
     expect(state.history).toHaveLength(0);
+  });
+
+  it("#26: ranks drinking windows by earliest end year before limiting, separates past-peak, distinguishes fallback vs missing/invalid, and manages retailPrice separately", async () => {
+    // Seed a focused set of bottles with NO price data to verify drinking advice works without prices
+    state.wines = [
+      {
+        id: "w_long",
+        userId: "u1",
+        name: "Long Window Red",
+        winery: "Estate A",
+        vintage: 2020,
+        type: "red",
+        sparkling: false,
+        bottleSize: "standard",
+        region: "Bordeaux",
+        country: "France",
+        grapeVariety: "Cabernet Sauvignon",
+        userRating: null,
+        price: null,
+        retailPrice: null,
+        retailPriceUpdatedAt: null,
+        disposition: "",
+        drinkWindow: "2028-2035",
+        notes: "",
+        tags: [],
+        cabinetId: "sec_1",
+        row: 1,
+        col: 0,
+        depth: 0,
+        orientation: null,
+        addedAt: new Date("2026-05-01T00:00:00Z"),
+        updatedAt: new Date("2026-05-01T00:00:00Z"),
+      },
+      {
+        id: "w_final_yr",
+        userId: "u1",
+        name: "Final Year Red",
+        winery: "Estate B",
+        vintage: 2016,
+        type: "red",
+        sparkling: false,
+        bottleSize: "standard",
+        region: "Rioja",
+        country: "Spain",
+        grapeVariety: "Tempranillo",
+        userRating: null,
+        price: null,
+        retailPrice: null,
+        retailPriceUpdatedAt: null,
+        disposition: "H", // stale disposition — window must win
+        drinkWindow: "2025-2028",
+        notes: "",
+        tags: [],
+        cabinetId: "sec_1",
+        row: 0,
+        col: 1,
+        depth: 0,
+        orientation: null,
+        addedAt: new Date("2026-01-01T00:00:00Z"), // older addedAt, must still rank first by window_end!
+        updatedAt: new Date("2026-01-01T00:00:00Z"),
+      },
+      {
+        id: "w_single_yr",
+        userId: "u1",
+        name: "Single Year Red",
+        winery: "Estate C",
+        vintage: 2022,
+        type: "red",
+        sparkling: false,
+        bottleSize: "standard",
+        region: "Napa",
+        country: "USA",
+        grapeVariety: "Merlot",
+        userRating: null,
+        price: null,
+        retailPrice: null,
+        retailPriceUpdatedAt: null,
+        disposition: "",
+        drinkWindow: "2028",
+        notes: "",
+        tags: [],
+        cabinetId: null,
+        row: null,
+        col: null,
+        depth: 0,
+        orientation: null,
+        addedAt: new Date("2026-02-01T00:00:00Z"),
+        updatedAt: new Date("2026-02-01T00:00:00Z"),
+      },
+      {
+        id: "w_past",
+        userId: "u1",
+        name: "Past Peak Red",
+        winery: "Estate D",
+        vintage: 2012,
+        type: "red",
+        sparkling: false,
+        bottleSize: "magnum",
+        region: "Piedmont",
+        country: "Italy",
+        grapeVariety: "Nebbiolo",
+        userRating: null,
+        price: null,
+        retailPrice: null,
+        retailPriceUpdatedAt: null,
+        disposition: "D",
+        drinkWindow: "2025-2027",
+        notes: "",
+        tags: [],
+        cabinetId: "sec_1",
+        row: 2,
+        col: 0,
+        depth: 0,
+        orientation: null,
+        addedAt: new Date("2026-03-01T00:00:00Z"),
+        updatedAt: new Date("2026-03-01T00:00:00Z"),
+      },
+      {
+        id: "w_hold_window",
+        userId: "u1",
+        name: "Known Hold Window",
+        winery: "Estate E",
+        vintage: 2021,
+        type: "red",
+        sparkling: false,
+        bottleSize: "standard",
+        region: "Bordeaux",
+        country: "France",
+        grapeVariety: "Merlot",
+        userRating: null,
+        price: null,
+        retailPrice: null,
+        retailPriceUpdatedAt: null,
+        disposition: "",
+        drinkWindow: "2032-2042",
+        notes: "",
+        tags: [],
+        cabinetId: "sec_1",
+        row: 1,
+        col: 1,
+        depth: 0,
+        orientation: null,
+        addedAt: new Date("2026-04-01T00:00:00Z"),
+        updatedAt: new Date("2026-04-01T00:00:00Z"),
+      },
+      {
+        id: "w_hold_fallback",
+        userId: "u1",
+        name: "Fallback Hold Only",
+        winery: "Estate F",
+        vintage: 2021,
+        type: "red",
+        sparkling: false,
+        bottleSize: "standard",
+        region: "Bordeaux",
+        country: "France",
+        grapeVariety: "Merlot",
+        userRating: null,
+        price: null,
+        retailPrice: null,
+        retailPriceUpdatedAt: null,
+        disposition: "H",
+        drinkWindow: "",
+        notes: "",
+        tags: [],
+        cabinetId: null,
+        row: null,
+        col: null,
+        depth: 0,
+        orientation: null,
+        addedAt: new Date("2026-04-02T00:00:00Z"),
+        updatedAt: new Date("2026-04-02T00:00:00Z"),
+      },
+      {
+        id: "w_missing",
+        userId: "u1",
+        name: "No Window No Disp",
+        winery: "Estate G",
+        vintage: 2020,
+        type: "red",
+        sparkling: false,
+        bottleSize: "standard",
+        region: "Bordeaux",
+        country: "France",
+        grapeVariety: "Merlot",
+        userRating: null,
+        price: null,
+        retailPrice: null,
+        retailPriceUpdatedAt: null,
+        disposition: "",
+        drinkWindow: "",
+        notes: "",
+        tags: [],
+        cabinetId: null,
+        row: null,
+        col: null,
+        depth: 0,
+        orientation: null,
+        addedAt: new Date("2026-04-03T00:00:00Z"),
+        updatedAt: new Date("2026-04-03T00:00:00Z"),
+      },
+      {
+        id: "w_invalid",
+        userId: "u1",
+        name: "Corrupt Window",
+        winery: "Estate H",
+        vintage: 2020,
+        type: "red",
+        sparkling: false,
+        bottleSize: "standard",
+        region: "Bordeaux",
+        country: "France",
+        grapeVariety: "Merlot",
+        userRating: null,
+        price: null,
+        retailPrice: null,
+        retailPriceUpdatedAt: null,
+        disposition: "",
+        drinkWindow: "2030-2025",
+        notes: "",
+        tags: [],
+        cabinetId: null,
+        row: null,
+        col: null,
+        depth: 0,
+        orientation: null,
+        addedAt: new Date("2026-04-04T00:00:00Z"),
+        updatedAt: new Date("2026-04-04T00:00:00Z"),
+      },
+    ];
+
+    // 2028 query: 2025-2028 (final year) ranks ahead of 2028-2035 (first year); single-year 2028 is drink-now; 2025-2027 excluded (past-peak)
+    const drinkNow2028 = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_bottles",
+      arguments: { type: "red", readiness: "drink-now", assessmentYear: 2028 },
+    });
+    expect(drinkNow2028.body.result.isError).toBeFalsy();
+    const dnBottles = drinkNow2028.body.result.structuredContent.bottles;
+    expect(dnBottles.map((b: { bottleId: string }) => b.bottleId)).toEqual([
+      "w_final_yr",
+      "w_single_yr",
+      "w_long",
+    ]);
+    expect(dnBottles[0]).toMatchObject({
+      bottleId: "w_final_yr",
+      drinkWindow: "2025-2028",
+      drinkWindowStart: 2025,
+      drinkWindowEnd: 2028,
+      assessmentYear: 2028,
+      readiness: "drink-now",
+      readinessSource: "window",
+      windowStatus: "valid",
+    });
+
+    // Limit=1 must still return the most urgent bottle (sorted BEFORE limiting)
+    const urgentOne = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_bottles",
+      arguments: { type: "red", readiness: "drink-now", assessmentYear: 2028, limit: 1 },
+    });
+    expect(urgentOne.body.result.structuredContent.bottles).toHaveLength(1);
+    expect(urgentOne.body.result.structuredContent.bottles[0].bottleId).toBe("w_final_yr");
+
+    // Combine readiness + maxEndYear + location filter
+    const placedEnding2028 = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_bottles",
+      arguments: {
+        type: "red",
+        readiness: "drink-now",
+        maxEndYear: 2028,
+        placed: true,
+        shelfLabel: "Spain",
+        assessmentYear: 2028,
+      },
+    });
+    expect(
+      placedEnding2028.body.result.structuredContent.bottles.map((b: { bottleId: string }) => b.bottleId)
+    ).toEqual(["w_final_yr"]);
+
+    // Past-peak is separately selectable
+    const pastPeak = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_bottles",
+      arguments: { readiness: "past-peak", assessmentYear: 2028 },
+    });
+    expect(
+      pastPeak.body.result.structuredContent.bottles.map((b: { bottleId: string }) => b.bottleId)
+    ).toEqual(["w_past"]);
+
+    // Missing and invalid windows are "unknown", NOT conflated with "hold"
+    const unknowns = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_bottles",
+      arguments: { readiness: "unknown", assessmentYear: 2028 },
+    });
+    const unknownIds = unknowns.body.result.structuredContent.bottles.map(
+      (b: { bottleId: string }) => b.bottleId
+    );
+    expect(unknownIds.sort()).toEqual(["w_invalid", "w_missing"]);
+    for (const b of unknowns.body.result.structuredContent.bottles) {
+      expect(b.drinkWindowStart).toBeNull();
+      expect(b.drinkWindowEnd).toBeNull();
+      expect(b.readinessSource).toBe("none");
+    }
+
+    // Hold separates window hold from disposition_fallback hold
+    const holdsAll = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_bottles",
+      arguments: { readiness: "hold", assessmentYear: 2028 },
+    });
+    const fbHold = holdsAll.body.result.structuredContent.bottles.find(
+      (b: { bottleId: string }) => b.bottleId === "w_hold_fallback"
+    );
+    expect(fbHold).toMatchObject({
+      readiness: "hold",
+      readinessSource: "disposition_fallback",
+      drinkWindowStart: null,
+      drinkWindowEnd: null,
+    });
+    const holdsWindowOnly = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_bottles",
+      arguments: { readiness: "hold", includeDispositionFallback: false, assessmentYear: 2028 },
+    });
+    expect(
+      holdsWindowOnly.body.result.structuredContent.bottles.map((b: { bottleId: string }) => b.bottleId)
+    ).toEqual(["w_hold_window"]);
+
+    // Reject reversed window on write without mutating anything
+    const revErr = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: { bottleId: "w_missing", drinkWindow: "2032-2028" },
+    });
+    expect(revErr.body.result.isError).toBe(true);
+    expect(revErr.body.result.structuredContent.code).toBe("INVALID_ARGUMENTS");
+
+    // Set, correct, and clear drinkWindow on selected bottle without touching siblings
+    const setWin = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: { bottleId: "w_missing", drinkWindow: "2026–2029" },
+    });
+    expect(setWin.body.result.isError).toBeFalsy();
+    expect(setWin.body.result.structuredContent.bottle.drinkWindow).toBe("2026-2029");
+    expect(setWin.body.result.structuredContent.bottle.drinkWindowStart).toBe(2026);
+    expect(setWin.body.result.structuredContent.bottle.drinkWindowEnd).toBe(2029);
+
+    const clearWin = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: { bottleId: "w_missing", drinkWindow: null },
+    });
+    expect(clearWin.body.result.isError).toBeFalsy();
+    expect(clearWin.body.result.structuredContent.bottle.drinkWindow).toBe("");
+
+    // retailPrice: independent from purchase price, 0 distinct from null, currency & valuationDate without live quote
+    const setPriceAndRetail = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: { bottleId: "w_final_yr", price: 42 },
+    });
+    expect(setPriceAndRetail.body.result.structuredContent.bottle.price).toBe(42);
+    expect(setPriceAndRetail.body.result.structuredContent.bottle.retailPrice).toBeNull();
+    expect(setPriceAndRetail.body.result.structuredContent.bottle.valuation).toMatchObject({
+      retailPrice: null,
+      currency: null,
+      valuationDate: null,
+      isLiveQuote: false,
+    });
+
+    const setRetail = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: { bottleId: "w_final_yr", retailPrice: 0 },
+    });
+    expect(setRetail.body.result.isError).toBeFalsy();
+    expect(setRetail.body.result.structuredContent.bottle.price).toBe(42); // untouched!
+    expect(setRetail.body.result.structuredContent.bottle.retailPrice).toBe(0); // 0 distinct from null!
+    expect(setRetail.body.result.structuredContent.bottle.valuation.currency).toBe("USD");
+    expect(typeof setRetail.body.result.structuredContent.bottle.valuation.valuationDate).toBe("string");
+    expect(setRetail.body.result.structuredContent.bottle.valuation.isLiveQuote).toBe(false);
+  });
+
+  it("#27: patches one bottle in place with strict validation, stale-edit protection, read-only price inspection, and no sibling merge or history", async () => {
+    // Store two copies in different positions at different purchase prices
+    const store1 = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_store_bottle",
+      arguments: {
+        name: "Reserve Syrah",
+        winery: "Domaine North",
+        vintage: 2019,
+        type: "red",
+        sparkling: false,
+        country: "France",
+        region: "Rhône",
+        grapeVariety: "Syrah",
+        price: 50,
+        notes: "Bottle A note",
+        cabinetId: "sec_1",
+        row: 1,
+        col: 0,
+      },
+    });
+    expect(store1.body.result.isError).toBeFalsy();
+    const id1 = store1.body.result.structuredContent.bottleId as string;
+
+    const store2 = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_store_bottle",
+      arguments: {
+        name: "Reserve Syrah",
+        winery: "Domaine North",
+        vintage: 2019,
+        type: "red",
+        sparkling: false,
+        country: "France",
+        region: "Rhône",
+        grapeVariety: "Syrah",
+        price: 65,
+        notes: "Bottle B note",
+        cabinetId: "sec_1",
+        row: 1,
+        col: 1,
+        allowDuplicateWine: true,
+      },
+    });
+    expect(store2.body.result.isError).toBeFalsy();
+    const id2 = store2.body.result.structuredContent.bottleId as string;
+
+    // Read-only client can inspect current values including purchase price
+    const roInspect = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_bottles",
+      arguments: { bottleId: id1 },
+    });
+    expect(roInspect.body.result.isError).toBeFalsy();
+    const b1Before = roInspect.body.result.structuredContent.bottles[0];
+    expect(b1Before.price).toBe(50);
+    expect(b1Before.notes).toBe("Bottle A note");
+    const initialUpdatedAt = b1Before.updatedAt as string;
+
+    // Read-only client cannot patch
+    const roPatchDenied = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: { bottleId: id1, vintage: 2018 },
+    });
+    expect(roPatchDenied.body.result.isError).toBe(true);
+    expect(roPatchDenied.body.result.structuredContent.code).toBe("PERMISSION_DENIED");
+
+    // Reject unknown field (e.g. placement field row) and invalid values with ZERO partial changes
+    const badUnknown = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: { bottleId: id1, vintage: 2018, row: 2 },
+    });
+    expect(badUnknown.body.result.isError).toBe(true);
+    expect(badUnknown.body.result.structuredContent.code).toBe("INVALID_ARGUMENTS");
+
+    const badMixed = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: { bottleId: id1, vintage: 2018, type: "purple" },
+    });
+    expect(badMixed.body.result.isError).toBe(true);
+    expect(badMixed.body.result.structuredContent.code).toBe("INVALID_ARGUMENTS");
+    expect(state.wines.find((w) => w.id === id1)?.vintage).toBe(2019); // zero partial change!
+
+    // Correct vintage, price, and clear notes on bottle 1 only
+    const wineCountBefore = state.wines.length;
+    const patch1 = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: {
+        bottleId: id1,
+        vintage: 2018,
+        price: 58,
+        notes: null,
+        expectedUpdatedAt: initialUpdatedAt,
+      },
+    });
+    expect(patch1.body.result.isError).toBeFalsy();
+    expect(patch1.body.result.structuredContent.changedFields.sort()).toEqual([
+      "notes",
+      "price",
+      "vintage",
+    ]);
+    expect(patch1.body.result.structuredContent.changes.vintage).toEqual({
+      before: 2019,
+      after: 2018,
+    });
+    expect(patch1.body.result.structuredContent.changes.price).toEqual({
+      before: 50,
+      after: 58,
+    });
+
+    // Stale edit using old expectedUpdatedAt is rejected with ZERO partial changes
+    const stalePatch = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: {
+        bottleId: id1,
+        price: 999,
+        expectedUpdatedAt: initialUpdatedAt,
+      },
+    });
+    expect(stalePatch.body.result.isError).toBe(true);
+    expect(stalePatch.body.result.structuredContent.code).toBe("STALE_STATE");
+    expect(state.wines.find((w) => w.id === id1)?.price).toBe(58);
+
+    // Verify both records through MCP: bottle 1 updated & placement preserved; bottle 2 untouched; no history or merge
+    const checkBoth = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_bottles",
+      arguments: { name: "Reserve Syrah" },
+    });
+    const found = checkBoth.body.result.structuredContent.bottles;
+    expect(found).toHaveLength(2);
+    const f1 = found.find((b: { bottleId: string }) => b.bottleId === id1);
+    const f2 = found.find((b: { bottleId: string }) => b.bottleId === id2);
+    expect(f1).toMatchObject({ vintage: 2018, price: 58, notes: "", winery: "Domaine North" });
+    expect(f1.location).toMatchObject({ cabinetId: "sec_1", rowIndex: 1, position: 1 });
+    expect(f2).toMatchObject({ vintage: 2019, price: 65, notes: "Bottle B note" });
+    expect(f2.location).toMatchObject({ cabinetId: "sec_1", rowIndex: 1, position: 2 });
+    expect(state.wines).toHaveLength(wineCountBefore);
+    expect(state.history).toHaveLength(0);
+
+    // Retrying the same correction creates no new bottle or history event, and never merges even if matching bottle 2
+    const retrySame = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: { bottleId: id1, vintage: 2018, price: 58, notes: null },
+    });
+    expect(retrySame.body.result.isError).toBeFalsy();
+    expect(retrySame.body.result.structuredContent.changedFields).toEqual([]);
+    const matchSibling = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: { bottleId: id1, vintage: 2019, price: 65, notes: "Bottle B note" },
+    });
+    expect(matchSibling.body.result.isError).toBeFalsy();
+    expect(state.wines).toHaveLength(wineCountBefore);
+    expect(state.history).toHaveLength(0);
+  });
+
+  it("#28: searches consumption history, separates tastings from gifts after stock hits 0, keeps ratings/notes distinct, paginates stably, and enforces tenant isolation", async () => {
+    // Store 3 bottles of 2016 Rioja, then consume 2 as drank + 1 as gifted until stock reaches 0
+    state.wines = [
+      {
+        id: "r1",
+        userId: "u1",
+        name: "Gran Reserva 904",
+        winery: "La Rioja Alta",
+        vintage: 2016,
+        type: "red",
+        sparkling: false,
+        bottleSize: "standard",
+        region: "Rioja",
+        country: "Spain",
+        grapeVariety: "Tempranillo",
+        userRating: 4.0,
+        price: 70,
+        retailPrice: 85,
+        retailPriceUpdatedAt: null,
+        imageUrl: "",
+        notes: "",
+        description: "Classic traditional Rioja description",
+        foodPairings: "Roast lamb",
+        alcohol: "14%",
+        disposition: "D",
+        drinkWindow: "2024-2034",
+        aiRatings: null,
+        tags: [],
+        cabinetId: "sec_1",
+        row: 0,
+        col: 1,
+        depth: 0,
+        orientation: null,
+        addedAt: new Date("2025-01-01T00:00:00Z"),
+        updatedAt: new Date("2025-01-01T00:00:00Z"),
+      },
+      {
+        id: "r2",
+        userId: "u1",
+        name: "Gran Reserva 904",
+        winery: "La Rioja Alta",
+        vintage: 2016,
+        type: "red",
+        sparkling: false,
+        bottleSize: "standard",
+        region: "Rioja",
+        country: "Spain",
+        grapeVariety: "Tempranillo",
+        userRating: null,
+        price: 70,
+        retailPrice: 85,
+        retailPriceUpdatedAt: null,
+        imageUrl: "",
+        notes: "",
+        description: "Classic traditional Rioja description",
+        foodPairings: "Roast lamb",
+        alcohol: "14%",
+        disposition: "D",
+        drinkWindow: "2024-2034",
+        aiRatings: null,
+        tags: [],
+        cabinetId: "sec_1",
+        row: 0,
+        col: 2,
+        depth: 0,
+        orientation: null,
+        addedAt: new Date("2025-01-01T00:00:00Z"),
+        updatedAt: new Date("2025-01-01T00:00:00Z"),
+      },
+      {
+        id: "r3",
+        userId: "u1",
+        name: "Gran Reserva 904",
+        winery: "La Rioja Alta",
+        vintage: 2016,
+        type: "red",
+        sparkling: false,
+        bottleSize: "standard",
+        region: "Rioja",
+        country: "Spain",
+        grapeVariety: "Tempranillo",
+        userRating: 4.0,
+        price: 70,
+        retailPrice: 85,
+        retailPriceUpdatedAt: null,
+        imageUrl: "",
+        notes: "",
+        description: "Classic traditional Rioja description",
+        foodPairings: "Roast lamb",
+        alcohol: "14%",
+        disposition: "D",
+        drinkWindow: "2024-2034",
+        aiRatings: null,
+        tags: [],
+        cabinetId: "sec_1",
+        row: 0,
+        col: 3,
+        depth: 0,
+        orientation: null,
+        addedAt: new Date("2025-01-01T00:00:00Z"),
+        updatedAt: new Date("2025-01-01T00:00:00Z"),
+      },
+    ];
+
+    const c1 = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_consume_bottle",
+      arguments: { bottleId: "r1", reason: "drank", rating: 4.7, notes: "Silky cedar and dill" },
+    });
+    const h1 = c1.body.result.structuredContent.historyId as string;
+    const c2 = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_consume_bottle",
+      arguments: { bottleId: "r2", reason: "gifted", notes: "Brought to Alex's dinner" },
+    });
+    const h2 = c2.body.result.structuredContent.historyId as string;
+    const c3 = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_consume_bottle",
+      arguments: { bottleId: "r3", reason: "drank", notes: "Even better after 2h decant" },
+    });
+    const h3 = c3.body.result.structuredContent.historyId as string;
+
+    // Assign deterministic timestamps (including two identical timestamps to test stable cursor pagination)
+    state.history.find((h) => h.id === h1)!.removedAt = new Date("2026-01-10T20:00:00Z");
+    state.history.find((h) => h.id === h2)!.removedAt = new Date("2026-02-15T19:00:00Z");
+    state.history.find((h) => h.id === h3)!.removedAt = new Date("2026-02-15T19:00:00Z");
+
+    // Stock is now zero
+    expect(state.wines).toHaveLength(0);
+
+    // Drank-only query returns exact two tastings, newest first, distinct ratings/notes, missing ratings as null (never 0)
+    const drankOnly = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_history",
+      arguments: { winery: "La Rioja Alta", vintage: 2016, reason: "drank" },
+    });
+    expect(drankOnly.body.result.isError).toBeFalsy();
+    const drankEntries = drankOnly.body.result.structuredContent.entries;
+    expect(drankEntries).toHaveLength(2);
+    expect(drankEntries.map((e: { historyId: string }) => e.historyId)).toEqual([h3, h1]);
+    expect(drankEntries[0]).toMatchObject({
+      historyId: h3,
+      originalBottleId: "r3",
+      reason: "drank",
+      consumeRating: null, // missing rating is null, never 0!
+      consumeNotes: "Even better after 2h decant",
+      wineRating: 4.0,
+      description: "Classic traditional Rioja description",
+    });
+    expect(drankEntries[1]).toMatchObject({
+      historyId: h1,
+      originalBottleId: "r1",
+      reason: "drank",
+      consumeRating: 4.7,
+      consumeNotes: "Silky cedar and dill",
+      wineRating: 4.0,
+      description: "Classic traditional Rioja description",
+    });
+
+    // Exact lookup by historyId returned from cellar_consume_bottle
+    const byId = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_history",
+      arguments: { historyId: h2 },
+    });
+    expect(byId.body.result.structuredContent.entry).toMatchObject({
+      historyId: h2,
+      reason: "gifted",
+      consumeRating: null,
+      wineRating: null,
+      consumeNotes: "Brought to Alex's dinner",
+    });
+
+    // Stable cursor pagination across identical removedAt timestamps (page size 1 -> 3 distinct pages)
+    const p1 = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_history",
+      arguments: { limit: 1 },
+    });
+    expect(p1.body.result.structuredContent.hasMore).toBe(true);
+    const p2 = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_history",
+      arguments: { limit: 1, cursor: p1.body.result.structuredContent.nextCursor },
+    });
+    expect(p2.body.result.structuredContent.hasMore).toBe(true);
+    const p3 = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_history",
+      arguments: { limit: 1, cursor: p2.body.result.structuredContent.nextCursor },
+    });
+    expect(p3.body.result.structuredContent.hasMore).toBe(false);
+    expect(p3.body.result.structuredContent.nextCursor).toBeNull();
+    const pagedIds = [
+      p1.body.result.structuredContent.entries[0].historyId,
+      p2.body.result.structuredContent.entries[0].historyId,
+      p3.body.result.structuredContent.entries[0].historyId,
+    ];
+    expect(new Set(pagedIds).size).toBe(3);
+
+    // Date range boundaries (inclusive UTC) and validation
+    const janOnly = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_history",
+      arguments: { removedAfter: "2026-01-10", removedBefore: "2026-01-10" },
+    });
+    expect(
+      janOnly.body.result.structuredContent.entries.map((e: { historyId: string }) => e.historyId)
+    ).toEqual([h1]);
+
+    const badDate = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_history",
+      arguments: { removedAfter: "2026-02-30" },
+    });
+    expect(badDate.body.result.isError).toBe(true);
+
+    // Cross-user isolation & zero side effects
+    const otherUser = await rpc("cd_mcp_u2", "tools/call", {
+      name: "cellar_find_history",
+      arguments: { historyId: h1 },
+    });
+    expect(otherUser.body.result.structuredContent.entries).toHaveLength(0);
+    expect(state.wines).toHaveLength(0);
+    expect(state.history).toHaveLength(3);
+  });
+
+  it("#29: restores one exact history entry atomically, handles occupied slot, legacy snapshot missing fields, failed restore rollback, idempotency, and concurrent attempts", async () => {
+    // 1. Consume magnum bottle (records size + placement + drinkWindow + prices)
+    const consumeMag = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_consume_bottle",
+      arguments: { bottleId: "b_rioja_mag", reason: "drank" },
+    });
+    expect(consumeMag.body.result.isError).toBeFalsy();
+    const magHistId = consumeMag.body.result.structuredContent.historyId as string;
+
+    // Read-only key cannot restore; cross-user key cannot restore caller's entry
+    const roRestore = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_restore_bottle",
+      arguments: { historyId: magHistId },
+    });
+    expect(roRestore.body.result.isError).toBe(true);
+    expect(roRestore.body.result.structuredContent.code).toBe("PERMISSION_DENIED");
+
+    const u2Restore = await rpc("cd_mcp_u2", "tools/call", {
+      name: "cellar_restore_bottle",
+      arguments: { historyId: magHistId },
+    });
+    expect(u2Restore.body.result.isError).toBe(true);
+    expect(u2Restore.body.result.structuredContent.code).toBe("NOT_FOUND");
+
+    // 2. Failed restore (simulated DB error on wine.create) must roll back and NOT lose the history entry
+    state.failNextWineCreate = true;
+    const failed = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_restore_bottle",
+      arguments: { historyId: magHistId, idempotencyKey: "restore-mag-1" },
+    });
+    expect(failed.body.error).toBeDefined();
+    expect(state.history.some((h) => h.id === magHistId)).toBe(true); // history NOT lost!
+
+    // 3. Occupy the former magnum slot (sec_1, row 2, col 0) with another magnum
+    const occupantRes = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_store_bottle",
+      arguments: {
+        name: "Replacement Magnum",
+        bottleSize: "magnum",
+        cabinetId: "sec_1",
+        row: 2,
+        col: 0,
+      },
+    });
+    expect(occupantRes.body.result.isError).toBeFalsy();
+    const occupantId = occupantRes.body.result.structuredContent.bottleId as string;
+
+    // Restore after failure: slot is now occupied -> restores UNPLACED without displacing occupant, preserves details!
+    const restoredOccupied = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_restore_bottle",
+      arguments: { historyId: magHistId, idempotencyKey: "restore-mag-1" },
+    });
+    expect(restoredOccupied.body.result.isError).toBeFalsy();
+    const rp = restoredOccupied.body.result.structuredContent;
+    expect(rp).toMatchObject({
+      restored: true,
+      historyId: magHistId,
+      bottleSize: "magnum",
+      recordedBottleSize: "magnum",
+      drinkWindow: "2028-2040",
+      price: 110,
+      retailPrice: 130,
+      placementStatus: "unplaced_original_slot_occupied",
+      missingSnapshotFields: [],
+    });
+    expect(rp.location.placed).toBe(false);
+    expect(rp.formerSlotOccupant.id).toBe(occupantId);
+    // Occupant is untouched in slot (2,0), history entry is resolved, sibling standard Rioja untouched
+    expect(state.wines.find((w) => w.id === occupantId)).toMatchObject({
+      cabinetId: "sec_1",
+      row: 2,
+      col: 0,
+    });
+    expect(state.history.some((h) => h.id === magHistId)).toBe(false);
+    expect(state.wines.some((w) => w.id === "b_rioja_std")).toBe(true);
+
+    // 4. Retry with SAME idempotencyKey returns original result without restoring a second copy
+    const countAfterRestore = state.wines.length;
+    const replayRestore = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_restore_bottle",
+      arguments: { historyId: magHistId, idempotencyKey: "restore-mag-1" },
+    });
+    expect(replayRestore.body.result.isError).toBeFalsy();
+    expect(replayRestore.body.result.structuredContent.replayed).toBe(true);
+    expect(replayRestore.body.result.structuredContent.bottleId).toBe(rp.bottleId);
+    expect(state.wines).toHaveLength(countAfterRestore);
+
+    // 5. Repeat WITHOUT idempotencyKey fails cleanly without restoring a second copy
+    const repeatNoKey = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_restore_bottle",
+      arguments: { historyId: magHistId },
+    });
+    expect(repeatNoKey.body.result.isError).toBe(true);
+    expect(state.wines).toHaveLength(countAfterRestore);
+
+    // 6. Older snapshot lacking bottleSize and placement reports missing info and defaults to unplaced
+    state.history.push({
+      id: "hist_legacy",
+      userId: "u1",
+      originalId: "old_w1",
+      name: "Legacy Claret",
+      winery: "Chateau Old",
+      vintage: 2015,
+      type: "red",
+      sparkling: null,
+      bottleSize: null,
+      region: "Bordeaux",
+      country: "France",
+      grapeVariety: "Cabernet Sauvignon",
+      rating: 4.2,
+      consumeRating: 4.5,
+      consumeNotes: "Oops wrong bottle",
+      notes: null,
+      price: 80,
+      retailPrice: 120,
+      imageUrl: "",
+      description: "Aged nicely",
+      foodPairings: "",
+      alcohol: "13%",
+      disposition: "D",
+      drinkWindow: "2023-2030",
+      aiRatings: null,
+      wasPlaced: null,
+      cabinetId: null,
+      row: null,
+      col: null,
+      depth: null,
+      orientation: null,
+      addedAt: new Date("2024-01-01T00:00:00Z"),
+      removedAt: new Date("2026-01-01T00:00:00Z"),
+      reason: "drank",
+    });
+
+    // 7. Two concurrent attempts on hist_legacy without idempotency key -> exactly ONE succeeds
+    const [conc1, conc2] = await Promise.all([
+      rpc("cd_mcp_inv", "tools/call", {
+        name: "cellar_restore_bottle",
+        arguments: { historyId: "hist_legacy" },
+      }),
+      rpc("cd_mcp_inv", "tools/call", {
+        name: "cellar_restore_bottle",
+        arguments: { historyId: "hist_legacy" },
+      }),
+    ]);
+    const concOk = [conc1, conc2].filter((r) => !r.body.result.isError);
+    const concErr = [conc1, conc2].filter((r) => r.body.result.isError);
+    expect(concOk).toHaveLength(1);
+    expect(concErr).toHaveLength(1);
+    const legacyRes = concOk[0].body.result.structuredContent;
+    expect(legacyRes).toMatchObject({
+      restored: true,
+      name: "Legacy Claret",
+      recordedBottleSize: null,
+      drinkWindow: "2023-2030",
+      price: 80,
+      retailPrice: 120,
+      placementStatus: "unplaced_snapshot_missing",
+    });
+    expect(legacyRes.missingSnapshotFields.sort()).toEqual(["bottleSize", "placement"]);
+    expect(legacyRes.warnings.length).toBeGreaterThanOrEqual(2);
+    expect(legacyRes.location.placed).toBe(false);
+    expect(state.wines.filter((w) => w.name === "Legacy Claret")).toHaveLength(1);
+
+    // 8. Consuming and immediately restoring when former slot is still FREE puts it back in the exact slot
+    const consumeStd = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_consume_bottle",
+      arguments: { bottleId: "b_rioja_std", reason: "drank" },
+    });
+    const stdHistId = consumeStd.body.result.structuredContent.historyId as string;
+    const restoreFree = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_restore_bottle",
+      arguments: { historyId: stdHistId },
+    });
+    expect(restoreFree.body.result.isError).toBeFalsy();
+    expect(restoreFree.body.result.structuredContent.placementStatus).toBe("restored_to_original_slot");
+    expect(restoreFree.body.result.structuredContent.location).toMatchObject({
+      placed: true,
+      cabinetId: "sec_1",
+      rowIndex: 0,
+      position: 4,
+      depthIndex: 0,
+    });
+  });
+
+  it("backdated consumption: records past consumedAt date in WineHistory, rejects future/invalid dates, and matches cellar_find_history range", async () => {
+    // Reject future date without touching stock or history
+    const futureRes = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_consume_bottle",
+      arguments: {
+        bottleId: "b_rioja_std",
+        reason: "drank",
+        consumedAt: "2099-01-01",
+      },
+    });
+    expect(futureRes.body.result.isError).toBe(true);
+    expect(futureRes.body.result.structuredContent.code).toBe("INVALID_ARGUMENTS");
+    expect(state.wines.some((w) => w.id === "b_rioja_std")).toBe(true);
+    expect(state.history).toHaveLength(0);
+
+    // Reject invalid calendar date without touching stock
+    const badRes = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_consume_bottle",
+      arguments: {
+        bottleId: "b_rioja_std",
+        reason: "drank",
+        consumedAt: "2026-02-30",
+      },
+    });
+    expect(badRes.body.result.isError).toBe(true);
+    expect(state.wines.some((w) => w.id === "b_rioja_std")).toBe(true);
+
+    // Backdate consumption to a past date
+    const backdated = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_consume_bottle",
+      arguments: {
+        bottleId: "b_rioja_std",
+        reason: "drank",
+        rating: 4.6,
+        notes: "Opened last Friday with steak",
+        consumedAt: "2026-12-18",
+      },
+    });
+    expect(backdated.body.result.isError).toBeFalsy();
+    const sc = backdated.body.result.structuredContent;
+    expect(sc.removedAt).toBe("2026-12-18T12:00:00.000Z");
+
+    // Verify cellar_find_history finds it on that exact backdated UTC day
+    const found = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_history",
+      arguments: { removedAfter: "2026-12-18", removedBefore: "2026-12-18", reason: "drank" },
+    });
+    expect(found.body.result.structuredContent.entries).toHaveLength(1);
+    expect(found.body.result.structuredContent.entries[0]).toMatchObject({
+      historyId: sc.historyId,
+      removedAt: "2026-12-18T12:00:00.000Z",
+      consumeRating: 4.6,
+      consumeNotes: "Opened last Friday with steak",
+    });
   });
 });

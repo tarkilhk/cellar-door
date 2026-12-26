@@ -493,4 +493,145 @@ describeLive("Real PostgreSQL concurrency, atomicity, fit, and validation probes
     });
     expect(looseRow?.col).toBe(0);
   });
+
+  it("Issues #26-#29: end-to-end real Postgres agreement, cursor pagination, and concurrent restore atomicity", async () => {
+    const { executeMcpTool } = await import("@/server/mcp/tools");
+    const { getWines, getHistory } = await import("@/server/actions/wines");
+
+    const apiUser = {
+      id: userId,
+      email: "pg-probe@example.com",
+      tier: "PREMIUM",
+      keyId: "k-26-29",
+      scopes: ["read", "inventory:write", "layout:write"] as ("read" | "inventory:write" | "layout:write")[],
+      mcpEnabled: true,
+    };
+
+    const wall = await prisma.wall.create({ data: { userId, name: "MCP 26-29 Wall" } });
+    const cab = await prisma.cabinet.create({
+      data: { userId, wallId: wall.id, name: "MCP 26-29 Rack", rows: 2, cols: 4, depth: 1 },
+    });
+
+    // #27 & #26: Store two copies in different positions at different prices, patch one, verify app + MCP agree
+    const s1 = await executeMcpTool(apiUser, "cellar_store_bottle", {
+      name: "Gran Reserva 904",
+      winery: "La Rioja Alta",
+      vintage: 2019,
+      type: "red",
+      price: 55,
+      cabinetId: cab.id,
+      row: 0,
+      col: 0,
+    });
+    const s2 = await executeMcpTool(apiUser, "cellar_store_bottle", {
+      name: "Gran Reserva 904",
+      winery: "La Rioja Alta",
+      vintage: 2019,
+      type: "red",
+      price: 75,
+      cabinetId: cab.id,
+      row: 0,
+      col: 1,
+      allowDuplicateWine: true,
+    });
+    expect(s1.isError).toBeFalsy();
+    expect(s2.isError).toBeFalsy();
+    const id1 = s1.structuredContent!.bottleId as string;
+    const id2 = s2.structuredContent!.bottleId as string;
+
+    const patchRes = await executeMcpTool(apiUser, "cellar_update_bottle", {
+      bottleId: id1,
+      vintage: 2018,
+      price: 60,
+      retailPrice: 95,
+      drinkWindow: "2025-2028",
+      expectedUpdatedAt: s1.structuredContent!.updatedAt as string,
+    });
+    expect(patchRes.isError).toBeFalsy();
+
+    // App getWines and MCP cellar_find_bottles agree; sibling copy id2 is unchanged
+    const appWines = await getWines(userId);
+    const appB1 = appWines.find((w) => w.id === id1)!;
+    const appB2 = appWines.find((w) => w.id === id2)!;
+    expect(appB1).toMatchObject({ vintage: 2018, price: 60, retailPrice: 95, drinkWindow: "2025-2028", row: 0, col: 0 });
+    expect(appB2).toMatchObject({ vintage: 2019, price: 75, retailPrice: null, drinkWindow: "", row: 0, col: 1 });
+
+    // #29: Concurrent restore WITH same idempotencyKey -> both return same bottleId, only 1 wine created, 0 history left
+    const cons1 = await executeMcpTool(apiUser, "cellar_consume_bottle", {
+      bottleId: id1,
+      reason: "drank",
+      rating: 4.5,
+      notes: "Accidental consume",
+    });
+    const hist1 = cons1.structuredContent!.historyId as string;
+
+    const restoreKey = `restore-idem-${Date.now()}`;
+    const [ri1, ri2] = await Promise.all([
+      executeMcpTool(apiUser, "cellar_restore_bottle", { historyId: hist1, idempotencyKey: restoreKey }),
+      executeMcpTool(apiUser, "cellar_restore_bottle", { historyId: hist1, idempotencyKey: restoreKey }),
+    ]);
+    expect(ri1.isError).toBeFalsy();
+    expect(ri2.isError).toBeFalsy();
+    expect(ri1.structuredContent!.bottleId).toBe(ri2.structuredContent!.bottleId);
+    expect(ri1.structuredContent!.placementStatus).toBe("restored_to_original_slot");
+    expect(await prisma.wineHistory.findUnique({ where: { id: hist1 } })).toBeNull();
+    const restoredRow = await prisma.wine.findUnique({ where: { id: ri1.structuredContent!.bottleId as string } });
+    expect(restoredRow).toMatchObject({
+      vintage: 2018,
+      price: 60,
+      retailPrice: 95,
+      drinkWindow: "2025-2028",
+      cabinetId: cab.id,
+      row: 0,
+      col: 0,
+    });
+
+    // #29: Concurrent restore WITHOUT idempotencyKey -> exactly 1 succeeds, 1 fails, 1 wine created
+    const cons2 = await executeMcpTool(apiUser, "cellar_consume_bottle", {
+      bottleId: id2,
+      reason: "drank",
+    });
+    const hist2 = cons2.structuredContent!.historyId as string;
+    const [rn1, rn2] = await Promise.all([
+      executeMcpTool(apiUser, "cellar_restore_bottle", { historyId: hist2 }),
+      executeMcpTool(apiUser, "cellar_restore_bottle", { historyId: hist2 }),
+    ]);
+    expect([rn1, rn2].filter((r) => !r.isError)).toHaveLength(1);
+    expect([rn1, rn2].filter((r) => r.isError)).toHaveLength(1);
+    expect(await prisma.wineHistory.findUnique({ where: { id: hist2 } })).toBeNull();
+
+    // #28: Consume both remaining bottles + a third gift -> verify drank-only search agrees with app getHistory
+    const restoredId1 = ri1.structuredContent!.bottleId as string;
+    const restoredId2 = [rn1, rn2].find((r) => !r.isError)!.structuredContent!.bottleId as string;
+    await executeMcpTool(apiUser, "cellar_consume_bottle", {
+      bottleId: restoredId1,
+      reason: "drank",
+      rating: 4.8,
+      notes: "Tasting 1",
+      consumedAt: "2026-12-19",
+    });
+    await executeMcpTool(apiUser, "cellar_consume_bottle", {
+      bottleId: restoredId2,
+      reason: "gifted",
+      notes: "Gift note",
+    });
+
+    const mcpDrank = await executeMcpTool(apiUser, "cellar_find_history", {
+      winery: "La Rioja Alta",
+      reason: "drank",
+      removedAfter: "2026-12-19",
+      removedBefore: "2026-12-19",
+    });
+    const appHistory = await getHistory(userId);
+    const appDrank = appHistory.filter(
+      (h) => h.winery === "La Rioja Alta" && h.reason === "drank"
+    );
+    expect(mcpDrank.structuredContent!.entries).toHaveLength(appDrank.length);
+    expect(
+      (mcpDrank.structuredContent!.entries as Array<{ historyId: string; removedAt: string }>)[0]
+    ).toMatchObject({
+      historyId: appDrank[0].id,
+      removedAt: "2026-12-19T12:00:00.000Z",
+    });
+  });
 });

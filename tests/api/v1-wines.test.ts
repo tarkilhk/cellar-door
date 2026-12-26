@@ -13,9 +13,11 @@ const { authMock, prismaMock } = vi.hoisted(() => ({
       update: vi.fn(),
       updateMany: vi.fn(),
       delete: vi.fn(),
+      deleteMany: vi.fn(),
     },
     cabinet: { findFirst: vi.fn() },
     wineHistory: { create: vi.fn() },
+    apiIdempotencyKey: { findUnique: vi.fn(), create: vi.fn() },
     $transaction: vi.fn(),
   },
 }));
@@ -27,6 +29,7 @@ vi.mock("@/lib/db", () => ({ prisma: prismaMock }));
 
 import { GET, POST } from "@/app/api/v1/wines/route";
 import { GET as GET_WINE, PUT, DELETE } from "@/app/api/v1/wines/[id]/route";
+import { POST as CONSUME_WINE } from "@/app/api/v1/wines/[id]/consume/route";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function req(url: string, init?: any): NextRequest {
@@ -421,6 +424,89 @@ describe("/api/v1/wines/[id] DELETE", () => {
         addedAt,
         reason: "api_delete",
       },
+    });
+  });
+});
+
+describe("POST /api/v1/wines/:id/consume backdating", () => {
+  it("records backdated consumedAt timestamp in WineHistory and rejects future dates", async () => {
+    authMock.mockResolvedValue(okUser);
+    prismaMock.$transaction.mockImplementation(async (arg: unknown) =>
+      typeof arg === "function" ? arg(prismaMock) : Promise.all(arg as Promise<unknown>[])
+    );
+    const addedAt = new Date("2025-01-01T00:00:00Z");
+    prismaMock.wine.findFirst.mockResolvedValue({
+      id: "w1",
+      userId: "user_1",
+      name: "Estate",
+      winery: "Kanon",
+      vintage: 2019,
+      type: "red",
+      sparkling: false,
+      bottleSize: "standard",
+      region: "WA",
+      country: "USA",
+      grapeVariety: "Cabernet",
+      userRating: 4.5,
+      price: 50,
+      retailPrice: 60,
+      imageUrl: "",
+      notes: "",
+      description: "d",
+      foodPairings: "f",
+      alcohol: "14%",
+      disposition: "D",
+      drinkWindow: "2024-2030",
+      aiRatings: null,
+      cabinetId: null,
+      row: null,
+      col: null,
+      depth: 0,
+      orientation: null,
+      addedAt,
+    });
+    prismaMock.wine.deleteMany.mockResolvedValue({ count: 1 });
+    prismaMock.wineHistory.create.mockImplementation(async ({ data }: { data: { removedAt?: Date } }) => ({
+      id: "hist_backdated",
+      removedAt: data.removedAt ?? new Date(),
+    }));
+
+    // Future date rejected before any delete
+    const futureRes = await CONSUME_WINE(
+      req("http://localhost/api/v1/wines/w1/consume", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "drank", consumedAt: "2099-05-01" }),
+      }),
+      { params: Promise.resolve({ id: "w1" }) }
+    );
+    expect(futureRes.status).toBe(400);
+    expect(prismaMock.wine.deleteMany).not.toHaveBeenCalled();
+
+    // Past date accepted and stored on WineHistory.removedAt
+    const okRes = await CONSUME_WINE(
+      req("http://localhost/api/v1/wines/w1/consume", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          reason: "drank",
+          rating: 4.5,
+          notes: "Drank last week",
+          consumedAt: "2026-12-18",
+        }),
+      }),
+      { params: Promise.resolve({ id: "w1" }) }
+    );
+    expect(okRes.status).toBe(200);
+    const json = await okRes.json();
+    expect(json.data.removedAt).toBe("2026-12-18T12:00:00.000Z");
+    expect(prismaMock.wineHistory.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        reason: "drank",
+        consumeRating: 4.5,
+        consumeNotes: "Drank last week",
+        removedAt: new Date("2026-12-18T12:00:00.000Z"),
+      }),
     });
   });
 });

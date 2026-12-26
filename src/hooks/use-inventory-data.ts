@@ -137,13 +137,26 @@ export function useInventoryData() {
   );
 
   const handleConsumeWine = useCallback(
-    async (wineId: string, reason: string, rating?: number | null, notes?: string) => {
-      await consumeWineAndSync(wineId, reason, rating, notes, {
-        userId,
-        setWines,
-        setSelectedWine,
-        setDetailOpen,
-      });
+    async (
+      wineId: string,
+      reason: string,
+      rating?: number | null,
+      notes?: string,
+      removedAt?: string
+    ) => {
+      await consumeWineAndSync(
+        wineId,
+        reason,
+        rating,
+        notes,
+        {
+          userId,
+          setWines,
+          setSelectedWine,
+          setDetailOpen,
+        },
+        removedAt
+      );
     },
     [userId]
   );

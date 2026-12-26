@@ -175,6 +175,7 @@ export async function POST(request: NextRequest) {
           imageUrl: (body.imageUrl as string) ?? "",
           price: body.price != null ? Number(body.price) : null,
           retailPrice: body.retailPrice != null ? Number(body.retailPrice) : null,
+          ...(body.retailPrice != null ? { retailPriceUpdatedAt: new Date() } : {}),
           purchaseDate: (body.purchaseDate as string) ?? "",
           drinkBy: (body.drinkBy as string) ?? "",
           notes: (body.notes as string) ?? "",

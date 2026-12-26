@@ -24,6 +24,13 @@ import type {
   WallZone,
 } from "@/types/wine";
 import { BOTTLE_SIZE_ORDER, isSparklingType } from "@/types/wine";
+import { WINE_TYPES } from "@/types/constants";
+import { WINE_TEXT_LIMITS } from "@/lib/wine-text-limits";
+import {
+  assessDrinkWindow,
+  validateDrinkWindowInput,
+  type DrinkReadiness,
+} from "@/lib/drink-window";
 import {
   buildWallShelfMap,
   describeWineLocation,
@@ -40,11 +47,17 @@ import {
 import {
   checkSlotPlacementAvailable,
   lockCabinetForUpdate,
+  lockHistoryForUpdate,
   lockWineForUpdate,
   resolveBulkPlacementColInTx,
   slotBoundsError,
 } from "@/server/wine-shared";
-import { wineHistoryData } from "@/server/wine-history-store";
+import {
+  parseRemovedAtInput,
+  restoreBottleFromHistoryTx,
+  wineHistoryData,
+  type RestoreTxClient,
+} from "@/server/wine-history-store";
 import {
   createSectionLayout,
   createWallLayout,
@@ -381,7 +394,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "cellar_find_bottles",
     title: "Find Bottles in Cellar",
     description:
-      "Search individual bottles by wine name, winery, vintage, type, bottle size, wine origin (originCountry/originRegion), or physical location (wallName, zoneName, sectionName, shelfLabel, shelfNumber, placed). Explicitly distinguishes wine origin from shelf labels and returns exact bottle-level locations.",
+      "Search individual bottles by bottleId, wine metadata (name, winery, vintage, type, bottleSize, originCountry, originRegion), drinking readiness (readiness, maxEndYear, assessmentYear, sortBy), or physical location (wallName, zoneName, sectionName, shelfLabel, shelfNumber, placed). Returns exact bottle-level locations, purchase price, recorded retail estimate (distinct from purchase price and not a live quote), and drinking-window readiness assessment sorted before limiting.",
     requiredScope: "read",
     annotations: {
       readOnlyHint: true,
@@ -392,6 +405,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     inputSchema: {
       type: "object",
       properties: {
+        bottleId: { type: "string", description: "Fetch one specific bottle by ID." },
         query: { type: "string", description: "Free-text search across wine metadata." },
         name: { type: "string" },
         winery: { type: "string" },
@@ -406,7 +420,81 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         shelfLabel: { type: "string", description: "Match the physical shelf's label (NOT wine origin)." },
         shelfNumber: { type: "integer" },
         placed: { type: "boolean", description: "Filter by placed (true) or unplaced (false)." },
+        assessmentYear: {
+          type: "integer",
+          minimum: 1900,
+          maximum: 2200,
+          description: "Year to assess drinking windows against (defaults to current year).",
+        },
+        readiness: {
+          type: "string",
+          enum: ["drink-now", "approaching", "hold", "past-peak", "unknown"],
+          description:
+            "Filter by drinking readiness for assessmentYear. 'past-peak' is separately selectable from 'drink-now'; 'unknown' selects bottles with missing/invalid windows and no stored disposition.",
+        },
+        includeDispositionFallback: {
+          type: "boolean",
+          default: true,
+          description:
+            "When filtering by readiness, include bottles whose readiness comes from stored disposition fallback (default true). Set false to require a valid parsed drinking window.",
+        },
+        maxEndYear: {
+          type: "integer",
+          minimum: 1900,
+          maximum: 2200,
+          description:
+            "End-year cutoff: match only bottles with a valid parsed drinking window whose end year is <= maxEndYear.",
+        },
+        sortBy: {
+          type: "string",
+          enum: ["added", "window_end"],
+          description:
+            "Order results before limiting. 'window_end' ranks earliest drinking window end year first (nulls last). Defaults to 'window_end' when readiness or maxEndYear is set, otherwise 'added'.",
+        },
         limit: { type: "integer", minimum: 1, maximum: 200 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "cellar_find_history",
+    title: "Search Consumption History and Tasting Notes",
+    description:
+      "Read-only search and lookup of the caller's WineHistory records, including tasting notes and ratings after stock reaches zero. Supports exact lookup by historyId (returned by cellar_consume_bottle) or filtering by wine, winery, vintage, reason, and UTC removal date range. Date boundaries are inclusive UTC: date-only YYYY-MM-DD expands to 00:00:00.000Z for removedAfter and 23:59:59.999Z for removedBefore; full ISO-8601 timestamps are applied inclusively as given. Ordered newest first with stable cursor pagination.",
+    requiredScope: "read",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        historyId: { type: "string", description: "Exact history entry ID (e.g. returned by cellar_consume_bottle)." },
+        query: { type: "string", description: "Free-text search across wine identity and tasting notes." },
+        name: { type: "string" },
+        winery: { type: "string" },
+        vintage: { type: "integer" },
+        reason: {
+          type: "string",
+          description: "Filter by removal reason (e.g. 'drank', 'gifted', 'sold', 'broken', 'spoiled', 'other').",
+        },
+        removedAfter: {
+          type: "string",
+          description:
+            "Inclusive UTC lower bound. YYYY-MM-DD means YYYY-MM-DDT00:00:00.000Z; full ISO-8601 timestamps (with Z or offset) are inclusive.",
+        },
+        removedBefore: {
+          type: "string",
+          description:
+            "Inclusive UTC upper bound. YYYY-MM-DD means YYYY-MM-DDT23:59:59.999Z; full ISO-8601 timestamps (with Z or offset) are inclusive.",
+        },
+        limit: { type: "integer", minimum: 1, maximum: 200, default: 50 },
+        cursor: {
+          type: "string",
+          description: "Opaque pagination cursor returned as nextCursor from a previous cellar_find_history call.",
+        },
       },
       additionalProperties: false,
     },
@@ -479,14 +567,17 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       properties: {
         name: { type: "string" },
         winery: { type: "string" },
-        vintage: { type: ["integer", "null"] },
+        vintage: { type: ["integer", "null"], minimum: 1900, maximum: 2099 },
         type: { type: "string", default: "red" },
         sparkling: { type: "boolean" },
         bottleSize: { type: "string", enum: ["half", "standard", "magnum", "large"], default: "standard" },
         region: { type: "string" },
         country: { type: "string" },
         grapeVariety: { type: "string" },
-        price: { type: ["number", "null"] },
+        price: { type: ["number", "null"], minimum: 0 },
+        retailPrice: { type: ["number", "null"], minimum: 0 },
+        drinkWindow: { type: ["string", "null"] },
+        disposition: { type: ["string", "null"] },
         notes: { type: "string" },
         cabinetId: { type: ["string", "null"] },
         row: { type: ["integer", "null"], description: "0-indexed row in the section." },
@@ -497,6 +588,78 @@ export const MCP_TOOLS: McpToolDefinition[] = [
           type: "boolean",
           default: false,
           description: "Set true when intentionally adding another bottle of an already-owned wine.",
+        },
+        idempotencyKey: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "cellar_update_bottle",
+    title: "Correct Details on One Existing Bottle",
+    description:
+      "Patch descriptive details, drinking window, or recorded retail estimate on ONE specific bottle by bottleId without replacing, moving, merging, or modifying sibling copies. Omitted fields stay unchanged. To clear optional text fields (winery, country, region, grapeVariety, notes, drinkWindow, disposition), pass null or empty string \"\". To clear optional numeric fields (vintage, price, retailPrice), pass null. Purchase price and retailPrice are updated independently. Pass expectedUpdatedAt or expectedCurrentLocation to reject stale edits without partial changes. Requires inventory:write permission.",
+    requiredScope: "inventory:write",
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      required: ["bottleId"],
+      properties: {
+        bottleId: { type: "string", description: "Exact bottle ID to patch." },
+        name: { type: "string", description: "Non-empty wine name (cannot be cleared)." },
+        winery: { type: ["string", "null"], description: "Winery/producer name. Pass null or \"\" to clear." },
+        vintage: {
+          type: ["integer", "null"],
+          minimum: 1900,
+          maximum: 2099,
+          description: "4-digit vintage year (1900-2099). Pass null to clear (NV).",
+        },
+        type: {
+          type: "string",
+          description:
+            "Wine colour/type (red, white, rosé, orange, green, dessert, fortified, sparkling).",
+        },
+        sparkling: { type: "boolean", description: "Whether the wine is sparkling (orthogonal to colour)." },
+        country: { type: ["string", "null"], description: "Country of origin. Pass null or \"\" to clear." },
+        region: { type: ["string", "null"], description: "Region of origin. Pass null or \"\" to clear." },
+        grapeVariety: { type: ["string", "null"], description: "Grape variety. Pass null or \"\" to clear." },
+        price: {
+          type: ["number", "null"],
+          minimum: 0,
+          description: "Purchase price paid for this bottle (>= 0). Pass null to clear; 0 is distinct from unknown. Does not alter retailPrice.",
+        },
+        retailPrice: {
+          type: ["number", "null"],
+          minimum: 0,
+          description: "Recorded market/retail estimate (>= 0, not a live quote). Pass null to clear; 0 is distinct from unknown. Does not alter purchase price.",
+        },
+        notes: { type: ["string", "null"], description: "Personal bottle notes. Pass null or \"\" to clear." },
+        drinkWindow: {
+          type: ["string", "null"],
+          description: "Drinking window ('YYYY' or 'YYYY-YYYY', start <= end). Pass null or \"\" to clear.",
+        },
+        disposition: {
+          type: ["string", "null"],
+          description: "Stored disposition ('D', 'H', or 'P'). Pass null or \"\" to clear.",
+        },
+        expectedUpdatedAt: {
+          type: "string",
+          description: "ISO-8601 updatedAt timestamp from a prior read to reject stale edits without partial changes.",
+        },
+        expectedCurrentLocation: {
+          type: "object",
+          properties: {
+            cabinetId: { type: ["string", "null"] },
+            row: { type: ["integer", "null"] },
+            col: { type: ["integer", "null"] },
+            depth: { type: "integer" },
+          },
+          additionalProperties: false,
         },
         idempotencyKey: { type: "string" },
       },
@@ -546,7 +709,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "cellar_consume_bottle",
     title: "Consume a Bottle",
     description:
-      "Record one specific bottle (by bottleId) as consumed/removed once in WineHistory, freeing its slot while leaving all other copies untouched. Requires inventory:write permission.",
+      "Record one specific bottle (by bottleId) as consumed/removed once in WineHistory, freeing its slot while leaving all other copies untouched. Optionally accepts consumedAt (YYYY-MM-DD or full ISO-8601 timestamp with timezone) to backdate a past drinking/removal; future dates are rejected. Requires inventory:write permission.",
     requiredScope: "inventory:write",
     annotations: {
       readOnlyHint: false,
@@ -562,6 +725,11 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         reason: { type: "string", default: "drank" },
         rating: { type: ["number", "null"] },
         notes: { type: "string" },
+        consumedAt: {
+          type: ["string", "null"],
+          description:
+            "Optional past date/time for backdating (YYYY-MM-DD or full ISO-8601 timestamp with timezone, e.g. '2026-12-19' or '2026-12-19T20:00:00Z'). Defaults to now; future dates are rejected.",
+        },
         expectedCurrentLocation: {
           type: "object",
           properties: {
@@ -571,6 +739,37 @@ export const MCP_TOOLS: McpToolDefinition[] = [
             depth: { type: "integer" },
           },
           additionalProperties: false,
+        },
+        idempotencyKey: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "cellar_restore_bottle",
+    title: "Restore a Consumed Bottle from History",
+    description:
+      "Undo an accidental removal by atomically restoring one exact WineHistory entry (by historyId) back into inventory and removing that history entry. Preserves recorded details (drinking window, prices, bottle size when recorded) and leaves sibling bottles and unrelated history entries untouched. Only reuses the former slot when it was recorded and is still free and compatible; otherwise restores as unplaced and never displaces another bottle. Reports missing snapshot fields on older entries rather than guessing. Requires inventory:write permission.",
+    requiredScope: "inventory:write",
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      required: ["historyId"],
+      properties: {
+        historyId: {
+          type: "string",
+          description: "Exact history entry ID to restore (e.g. returned by cellar_consume_bottle or cellar_find_history).",
+        },
+        restoreToOriginalSlot: {
+          type: "boolean",
+          default: true,
+          description:
+            "When true (default), place back into the recorded former slot only if confirmed free and compatible; otherwise default to unplaced. Set false to always restore as unplaced.",
         },
         idempotencyKey: { type: "string" },
       },
@@ -780,16 +979,22 @@ export async function executeMcpTool(
       return handleCapabilities(user);
     case "cellar_find_bottles":
       return handleFindBottles(user.id, args);
+    case "cellar_find_history":
+      return handleFindHistory(user.id, args);
     case "cellar_get_layout":
       return handleGetLayout(user.id, args);
     case "cellar_find_space":
       return handleFindSpace(user.id, args);
     case "cellar_store_bottle":
       return handleStoreBottle(user.id, args);
+    case "cellar_update_bottle":
+      return handleUpdateBottle(user.id, args);
     case "cellar_move_bottle":
       return handleMoveBottle(user.id, args);
     case "cellar_consume_bottle":
       return handleConsumeBottle(user.id, args);
+    case "cellar_restore_bottle":
+      return handleRestoreBottle(user.id, args);
     case "cellar_create_wall":
       return handleCreateWall(user.id, args);
     case "cellar_update_wall":
@@ -834,14 +1039,202 @@ async function handleCapabilities(user: ApiUser): Promise<McpToolResult> {
   );
 }
 
+interface McpBottleSource {
+  id: string;
+  name: string;
+  winery: string;
+  vintage: number | null;
+  type: string;
+  sparkling: boolean;
+  bottleSize?: string | null;
+  region: string;
+  country: string;
+  grapeVariety: string;
+  userRating: number | null;
+  price?: number | null;
+  retailPrice?: number | null;
+  retailPriceUpdatedAt?: Date | string | null;
+  notes?: string | null;
+  disposition: string;
+  drinkWindow: string;
+  updatedAt?: Date | string | null;
+}
+
+function toIsoOrNull(v: Date | string | null | undefined): string | null {
+  if (v instanceof Date) return v.toISOString();
+  if (typeof v === "string" && v.trim()) return v;
+  return null;
+}
+
+function formatMcpBottle(
+  w: McpBottleSource,
+  loc: ReturnType<typeof describeWineLocation>,
+  assessmentYear: number
+) {
+  const assessment = assessDrinkWindow(
+    { drinkWindow: w.drinkWindow, disposition: w.disposition },
+    assessmentYear
+  );
+  const price = w.price ?? null;
+  const retailPrice = w.retailPrice ?? null;
+  const valuationDate =
+    retailPrice !== null ? toIsoOrNull(w.retailPriceUpdatedAt) : null;
+
+  return {
+    bottleId: w.id,
+    name: w.name,
+    winery: w.winery,
+    vintage: w.vintage,
+    type: w.type,
+    sparkling: w.sparkling,
+    bottleSize: w.bottleSize || "standard",
+    region: w.region,
+    country: w.country,
+    grapeVariety: w.grapeVariety,
+    userRating: w.userRating,
+    price,
+    retailPrice,
+    valuation: {
+      retailPrice,
+      currency: retailPrice !== null ? "USD" : null,
+      valuationDate,
+      isLiveQuote: false,
+    },
+    notes: w.notes ?? "",
+    disposition: w.disposition ?? "",
+    drinkWindow: w.drinkWindow ?? "",
+    drinkWindowStart: assessment.startYear,
+    drinkWindowEnd: assessment.endYear,
+    windowStatus: assessment.windowStatus,
+    assessmentYear: assessment.assessmentYear,
+    readiness: assessment.readiness,
+    readinessSource: assessment.readinessSource,
+    effectiveDisposition: assessment.effectiveDisposition,
+    location: loc,
+    updatedAt: toIsoOrNull(w.updatedAt),
+  };
+}
+
+function validateWineType(raw: string): { ok: true; value: string } | { ok: false; error: string } {
+  const normalized = raw.trim().toLowerCase();
+  if (!(WINE_TYPES as readonly string[]).includes(normalized)) {
+    return {
+      ok: false,
+      error: `Invalid wine type '${raw}'. Expected one of: ${WINE_TYPES.join(", ")}.`,
+    };
+  }
+  return { ok: true, value: normalized };
+}
+
+function validateDisposition(
+  raw: string | null | undefined
+): { ok: true; value: string } | { ok: false; error: string } {
+  if (raw === null || raw === undefined) return { ok: true, value: "" };
+  const normalized = raw.trim().toUpperCase();
+  if (normalized === "" || normalized === "D" || normalized === "H" || normalized === "P") {
+    return { ok: true, value: normalized };
+  }
+  return {
+    ok: false,
+    error: `Invalid disposition '${raw}'. Expected 'D', 'H', 'P', or empty/null to clear.`,
+  };
+}
+
+function parseHistoryDateBoundary(
+  raw: string,
+  mode: "start" | "end"
+): { ok: true; date: Date; normalized: string } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  const dateOnly = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (dateOnly) {
+    const year = Number(dateOnly[1]);
+    const month = Number(dateOnly[2]);
+    const day = Number(dateOnly[3]);
+    const candidate = new Date(
+      mode === "start"
+        ? Date.UTC(year, month - 1, day, 0, 0, 0, 0)
+        : Date.UTC(year, month - 1, day, 23, 59, 59, 999)
+    );
+    if (
+      candidate.getUTCFullYear() !== year ||
+      candidate.getUTCMonth() !== month - 1 ||
+      candidate.getUTCDate() !== day
+    ) {
+      return { ok: false, error: `Invalid calendar date '${raw}'.` };
+    }
+    return { ok: true, date: candidate, normalized: candidate.toISOString() };
+  }
+
+  // Require an explicit timezone indicator (Z or ±HH:MM) for full ISO timestamps
+  // so UTC date boundaries are unambiguous across servers and clients.
+  const isoMatch = trimmed.match(
+    /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/
+  );
+  if (!isoMatch) {
+    return {
+      ok: false,
+      error: `Invalid date '${raw}'. Expected YYYY-MM-DD (UTC day) or full ISO-8601 timestamp with timezone (e.g. 2026-01-15T12:00:00Z).`,
+    };
+  }
+  const isoYear = Number(isoMatch[1]);
+  const isoMonth = Number(isoMatch[2]);
+  const isoDay = Number(isoMatch[3]);
+  const calCheck = new Date(Date.UTC(isoYear, isoMonth - 1, isoDay));
+  if (
+    calCheck.getUTCFullYear() !== isoYear ||
+    calCheck.getUTCMonth() !== isoMonth - 1 ||
+    calCheck.getUTCDate() !== isoDay
+  ) {
+    return { ok: false, error: `Invalid calendar date '${raw}'.` };
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) {
+    return { ok: false, error: `Invalid date '${raw}'.` };
+  }
+  return { ok: true, date: parsed, normalized: parsed.toISOString() };
+}
+
+function encodeHistoryCursor(removedAt: Date, id: string): string {
+  return Buffer.from(
+    JSON.stringify({ r: removedAt.toISOString(), i: id }),
+    "utf8"
+  ).toString("base64url");
+}
+
+function decodeHistoryCursor(
+  raw: string
+): { ok: true; removedAt: Date; id: string } | { ok: false; error: string } {
+  try {
+    const decoded = JSON.parse(
+      Buffer.from(raw, "base64url").toString("utf8")
+    ) as { r?: unknown; i?: unknown };
+    if (typeof decoded?.r !== "string" || typeof decoded?.i !== "string" || !decoded.i.trim()) {
+      return { ok: false, error: "Invalid pagination cursor." };
+    }
+    const d = new Date(decoded.r);
+    if (Number.isNaN(d.getTime())) {
+      return { ok: false, error: "Invalid pagination cursor." };
+    }
+    return { ok: true, removedAt: d, id: decoded.i };
+  } catch {
+    return { ok: false, error: "Invalid pagination cursor." };
+  }
+}
+
 async function handleFindBottles(
   userId: string,
   args: Record<string, unknown>
 ): Promise<McpToolResult> {
+  const bottleIdFilter =
+    typeof args.bottleId === "string" ? args.bottleId.trim() : "";
+
   const [{ walls, cabinets }, rawWines] = await Promise.all([
     loadCellarContext(userId),
     prisma.wine.findMany({
-      where: { userId },
+      where: {
+        userId,
+        ...(bottleIdFilter ? { id: bottleIdFilter } : {}),
+      },
       orderBy: { addedAt: "desc" },
       select: {
         id: true,
@@ -855,6 +1248,9 @@ async function handleFindBottles(
         country: true,
         grapeVariety: true,
         userRating: true,
+        price: true,
+        retailPrice: true,
+        retailPriceUpdatedAt: true,
         disposition: true,
         drinkWindow: true,
         notes: true,
@@ -864,6 +1260,7 @@ async function handleFindBottles(
         col: true,
         depth: true,
         orientation: true,
+        updatedAt: true,
       },
     }),
   ]);
@@ -887,6 +1284,23 @@ async function handleFindBottles(
     typeof args.shelfNumber === "number" ? args.shelfNumber : undefined;
   const placedFilter =
     typeof args.placed === "boolean" ? args.placed : undefined;
+  const assessmentYear =
+    typeof args.assessmentYear === "number"
+      ? args.assessmentYear
+      : new Date().getFullYear();
+  const readinessFilter =
+    typeof args.readiness === "string"
+      ? (args.readiness as DrinkReadiness)
+      : undefined;
+  const includeDispositionFallback = args.includeDispositionFallback !== false;
+  const maxEndYear =
+    typeof args.maxEndYear === "number" ? args.maxEndYear : undefined;
+  const sortBy: "added" | "window_end" =
+    args.sortBy === "window_end" || args.sortBy === "added"
+      ? args.sortBy
+      : readinessFilter !== undefined || maxEndYear !== undefined
+        ? "window_end"
+        : "added";
   const limit = Math.min(
     Math.max(typeof args.limit === "number" ? args.limit : 50, 1),
     200
@@ -909,9 +1323,11 @@ async function handleFindBottles(
         cabinets,
         walls
       );
-      return { w, loc };
+      const formatted = formatMcpBottle(w, loc, assessmentYear);
+      return { w, loc, formatted };
     })
-    .filter(({ w, loc }) => {
+    .filter(({ w, loc, formatted }) => {
+      if (bottleIdFilter && w.id !== bottleIdFilter) return false;
       if (placedFilter !== undefined && loc.placed !== placedFilter) return false;
       if (vintageFilter !== undefined && w.vintage !== vintageFilter) return false;
       if (sizeFilter && (w.bottleSize || "standard").toLowerCase() !== sizeFilter) return false;
@@ -934,6 +1350,19 @@ async function handleFindBottles(
       if (shelfLabel && !(loc.shelfLabel ?? "").toLowerCase().includes(shelfLabel)) return false;
       if (shelfNumberFilter !== undefined && loc.shelfNumber !== shelfNumberFilter) return false;
 
+      // Drinking-window filters (#26)
+      if (readinessFilter !== undefined) {
+        if (formatted.readiness !== readinessFilter) return false;
+        if (!includeDispositionFallback && formatted.readinessSource === "disposition_fallback") {
+          return false;
+        }
+      }
+      if (maxEndYear !== undefined) {
+        if (formatted.drinkWindowEnd === null || formatted.drinkWindowEnd > maxEndYear) {
+          return false;
+        }
+      }
+
       if (query) {
         const hay = [
           w.name,
@@ -954,37 +1383,278 @@ async function handleFindBottles(
       return true;
     });
 
-  const sliced = matches.slice(0, limit).map(({ w, loc }) => ({
-    bottleId: w.id,
-    name: w.name,
-    winery: w.winery,
-    vintage: w.vintage,
-    type: w.type,
-    sparkling: w.sparkling,
-    bottleSize: w.bottleSize || "standard",
-    region: w.region,
-    country: w.country,
-    grapeVariety: w.grapeVariety,
-    userRating: w.userRating,
-    disposition: w.disposition,
-    drinkWindow: w.drinkWindow,
-    location: loc,
-  }));
+  // Sort BEFORE limiting so urgent bottles nearing the end of their drinking
+  // window are never dropped by a pre-sort subset cap (#26).
+  if (sortBy === "window_end") {
+    matches.sort((a, b) => {
+      const aEnd = a.formatted.drinkWindowEnd;
+      const bEnd = b.formatted.drinkWindowEnd;
+      if (aEnd !== null && bEnd === null) return -1;
+      if (aEnd === null && bEnd !== null) return 1;
+      if (aEnd !== null && bEnd !== null && aEnd !== bEnd) return aEnd - bEnd;
 
-  const lines = sliced.map(
-    (b) =>
-      `- ${b.vintage ? `${b.vintage} ` : ""}${b.name}${b.winery ? ` (${b.winery})` : ""} [${b.bottleSize}] → ${b.location.fullText} (id: ${b.bottleId})`
-  );
+      const aStart = a.formatted.drinkWindowStart;
+      const bStart = b.formatted.drinkWindowStart;
+      if (aStart !== null && bStart !== null && aStart !== bStart) return aStart - bStart;
+
+      const aVintage = a.formatted.vintage;
+      const bVintage = b.formatted.vintage;
+      if (aVintage !== null && bVintage === null) return -1;
+      if (aVintage === null && bVintage !== null) return 1;
+      if (aVintage !== null && bVintage !== null && aVintage !== bVintage) {
+        return aVintage - bVintage;
+      }
+
+      return a.formatted.bottleId.localeCompare(b.formatted.bottleId);
+    });
+  }
+
+  const sliced = matches.slice(0, limit).map(({ formatted }) => formatted);
+
+  const lines = sliced.map((b) => {
+    const windowTag = b.drinkWindow
+      ? ` {${b.drinkWindow}: ${b.readiness}}`
+      : b.readinessSource === "disposition_fallback"
+        ? ` {fallback: ${b.readiness}}`
+        : "";
+    return `- ${b.vintage ? `${b.vintage} ` : ""}${b.name}${b.winery ? ` (${b.winery})` : ""} [${b.bottleSize}]${windowTag} → ${b.location.fullText} (id: ${b.bottleId})`;
+  });
 
   return okResult(
     sliced.length > 0
       ? `Found ${matches.length} bottle(s):\n${lines.join("\n")}`
       : "No matching bottles found.",
     {
+      assessmentYear,
+      sortBy,
       totalMatches: matches.length,
       returned: sliced.length,
       bottles: sliced,
     }
+  );
+}
+
+async function handleFindHistory(
+  userId: string,
+  args: Record<string, unknown>
+): Promise<McpToolResult> {
+  const historyIdFilter =
+    typeof args.historyId === "string" ? args.historyId.trim() : "";
+  const str = (k: string) =>
+    typeof args[k] === "string" ? (args[k] as string).trim() : "";
+  const query = str("query").toLowerCase();
+  const nameFilter = str("name").toLowerCase();
+  const wineryFilter = str("winery").toLowerCase();
+  const reasonFilter = str("reason").toLowerCase();
+  const vintageFilter =
+    typeof args.vintage === "number" ? args.vintage : undefined;
+  const limit = Math.min(
+    Math.max(typeof args.limit === "number" ? args.limit : 50, 1),
+    200
+  );
+
+  let removedAfterDate: Date | null = null;
+  let removedAfterNorm: string | null = null;
+  if (typeof args.removedAfter === "string" && args.removedAfter.trim()) {
+    const parsed = parseHistoryDateBoundary(args.removedAfter, "start");
+    if (!parsed.ok) {
+      return errResult(parsed.error, { code: "INVALID_ARGUMENTS" });
+    }
+    removedAfterDate = parsed.date;
+    removedAfterNorm = parsed.normalized;
+  }
+
+  let removedBeforeDate: Date | null = null;
+  let removedBeforeNorm: string | null = null;
+  if (typeof args.removedBefore === "string" && args.removedBefore.trim()) {
+    const parsed = parseHistoryDateBoundary(args.removedBefore, "end");
+    if (!parsed.ok) {
+      return errResult(parsed.error, { code: "INVALID_ARGUMENTS" });
+    }
+    removedBeforeDate = parsed.date;
+    removedBeforeNorm = parsed.normalized;
+  }
+
+  if (removedAfterDate && removedBeforeDate && removedAfterDate > removedBeforeDate) {
+    return errResult(
+      `'removedAfter' (${removedAfterNorm}) must be on or before 'removedBefore' (${removedBeforeNorm}).`,
+      { code: "INVALID_ARGUMENTS" }
+    );
+  }
+
+  let cursorParsed: { removedAt: Date; id: string } | null = null;
+  if (typeof args.cursor === "string" && args.cursor.trim()) {
+    const dec = decodeHistoryCursor(args.cursor.trim());
+    if (!dec.ok) {
+      return errResult(dec.error, { code: "INVALID_ARGUMENTS" });
+    }
+    cursorParsed = { removedAt: dec.removedAt, id: dec.id };
+  }
+
+  const whereAnd: Prisma.WineHistoryWhereInput[] = [];
+  if (historyIdFilter) whereAnd.push({ id: historyIdFilter });
+  if (vintageFilter !== undefined) whereAnd.push({ vintage: vintageFilter });
+  if (reasonFilter) {
+    whereAnd.push({ reason: { equals: reasonFilter, mode: "insensitive" } });
+  }
+  if (nameFilter) {
+    whereAnd.push({ name: { contains: nameFilter, mode: "insensitive" } });
+  }
+  if (wineryFilter) {
+    whereAnd.push({ winery: { contains: wineryFilter, mode: "insensitive" } });
+  }
+  if (removedAfterDate || removedBeforeDate) {
+    whereAnd.push({
+      removedAt: {
+        ...(removedAfterDate ? { gte: removedAfterDate } : {}),
+        ...(removedBeforeDate ? { lte: removedBeforeDate } : {}),
+      },
+    });
+  }
+  if (query) {
+    const tokens = query.split(/\s+/).filter(Boolean);
+    for (const token of tokens) {
+      const asInt = /^\d{4}$/.test(token) ? Number(token) : null;
+      whereAnd.push({
+        OR: [
+          { name: { contains: token, mode: "insensitive" } },
+          { winery: { contains: token, mode: "insensitive" } },
+          { region: { contains: token, mode: "insensitive" } },
+          { country: { contains: token, mode: "insensitive" } },
+          { grapeVariety: { contains: token, mode: "insensitive" } },
+          { consumeNotes: { contains: token, mode: "insensitive" } },
+          { description: { contains: token, mode: "insensitive" } },
+          ...(asInt !== null ? [{ vintage: asInt }] : []),
+        ],
+      });
+    }
+  }
+
+  const baseWhere: Prisma.WineHistoryWhereInput = {
+    userId,
+    ...(whereAnd.length > 0 ? { AND: whereAnd } : {}),
+  };
+
+  const pagedWhere: Prisma.WineHistoryWhereInput = cursorParsed
+    ? {
+        userId,
+        AND: [
+          ...whereAnd,
+          {
+            OR: [
+              { removedAt: { lt: cursorParsed.removedAt } },
+              {
+                AND: [
+                  { removedAt: cursorParsed.removedAt },
+                  { id: { lt: cursorParsed.id } },
+                ],
+              },
+            ],
+          },
+        ],
+      }
+    : baseWhere;
+
+  const [rows, totalMatches] = await Promise.all([
+    prisma.wineHistory.findMany({
+      where: pagedWhere,
+      orderBy: [{ removedAt: "desc" }, { id: "desc" }],
+      take: limit + 1,
+      select: {
+        id: true,
+        originalId: true,
+        name: true,
+        winery: true,
+        vintage: true,
+        type: true,
+        sparkling: true,
+        bottleSize: true,
+        region: true,
+        country: true,
+        grapeVariety: true,
+        rating: true,
+        consumeRating: true,
+        consumeNotes: true,
+        notes: true,
+        price: true,
+        retailPrice: true,
+        description: true,
+        foodPairings: true,
+        alcohol: true,
+        disposition: true,
+        drinkWindow: true,
+        addedAt: true,
+        removedAt: true,
+        reason: true,
+      },
+    }),
+    typeof prisma.wineHistory.count === "function"
+      ? prisma.wineHistory.count({ where: baseWhere })
+      : Promise.resolve(null),
+  ]);
+
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+  const lastRow = pageRows[pageRows.length - 1];
+  const nextCursor =
+    hasMore && lastRow ? encodeHistoryCursor(lastRow.removedAt, lastRow.id) : null;
+
+  const entries = pageRows.map((h) => ({
+    historyId: h.id,
+    originalBottleId: h.originalId ?? null,
+    name: h.name,
+    winery: h.winery,
+    vintage: h.vintage ?? null,
+    type: h.type,
+    sparkling: h.sparkling ?? null,
+    bottleSize: h.bottleSize ?? null,
+    region: h.region,
+    country: h.country,
+    grapeVariety: h.grapeVariety,
+    reason: h.reason,
+    removedAt: h.removedAt.toISOString(),
+    addedAt: h.addedAt ? h.addedAt.toISOString() : null,
+    // Tasting rating & notes at removal — kept distinct from wine-level rating & description
+    consumeRating: h.consumeRating ?? null,
+    consumeNotes: h.consumeNotes ?? "",
+    // Wine-level rating & general description prior to removal
+    wineRating: h.rating ?? null,
+    description: h.description ?? "",
+    notes: h.notes ?? null,
+    foodPairings: h.foodPairings ?? "",
+    alcohol: h.alcohol ?? "",
+    price: h.price ?? null,
+    retailPrice: h.retailPrice ?? null,
+    drinkWindow: h.drinkWindow ?? "",
+    disposition: h.disposition ?? "",
+  }));
+
+  const lines = entries.map((e) => {
+    const ratingStr =
+      e.consumeRating !== null ? ` ★${e.consumeRating}` : "";
+    const noteStr = e.consumeNotes ? ` — "${e.consumeNotes}"` : "";
+    return `- [${e.reason}] ${e.vintage ? `${e.vintage} ` : ""}${e.name}${e.winery ? ` (${e.winery})` : ""}${ratingStr}${noteStr} @ ${e.removedAt} (historyId: ${e.historyId})`;
+  });
+
+  const payload: Record<string, unknown> = {
+    totalMatches: totalMatches ?? entries.length,
+    returned: entries.length,
+    hasMore,
+    nextCursor,
+    dateBoundaries: {
+      removedAfter: removedAfterNorm,
+      removedBefore: removedBeforeNorm,
+      semantics: "inclusive_utc",
+    },
+    entries,
+    ...(historyIdFilter ? { entry: entries[0] ?? null } : {}),
+  };
+
+  return okResult(
+    entries.length > 0
+      ? `Found ${payload.totalMatches} history entr${payload.totalMatches === 1 ? "y" : "ies"}:\n${lines.join("\n")}`
+      : "No matching history entries found.",
+    payload
   );
 }
 
@@ -1247,7 +1917,25 @@ async function handleStoreBottle(
     resolvedOrientation = null;
   }
 
-  const rawType = typeof args.type === "string" ? args.type.toLowerCase() : "red";
+  const rawTypeInput = typeof args.type === "string" ? args.type : "red";
+  const typeCheck = validateWineType(rawTypeInput);
+  if (!typeCheck.ok) {
+    return errResult(typeCheck.error, { code: "INVALID_ARGUMENTS" });
+  }
+  const rawType = typeCheck.value;
+
+  const drinkWindowCheck = validateDrinkWindowInput(
+    args.drinkWindow as string | null | undefined
+  );
+  if (!drinkWindowCheck.ok) {
+    return errResult(drinkWindowCheck.error, { code: "INVALID_ARGUMENTS" });
+  }
+  const dispositionCheck = validateDisposition(
+    args.disposition as string | null | undefined
+  );
+  if (!dispositionCheck.ok) {
+    return errResult(dispositionCheck.error, { code: "INVALID_ARGUMENTS" });
+  }
 
   try {
     const txOut = await prisma.$transaction(async (tx) => {
@@ -1327,6 +2015,9 @@ async function handleStoreBottle(
         }
       }
 
+      const storeRetailPrice =
+        typeof args.retailPrice === "number" ? args.retailPrice : null;
+
       const created = await tx.wine.create({
         data: {
           userId,
@@ -1341,6 +2032,10 @@ async function handleStoreBottle(
           country: typeof args.country === "string" ? args.country.trim() : "",
           grapeVariety: typeof args.grapeVariety === "string" ? args.grapeVariety.trim() : "",
           price: typeof args.price === "number" ? args.price : null,
+          retailPrice: storeRetailPrice,
+          ...(storeRetailPrice !== null ? { retailPriceUpdatedAt: new Date() } : {}),
+          drinkWindow: drinkWindowCheck.normalized,
+          disposition: dispositionCheck.value,
           notes: typeof args.notes === "string" ? args.notes.trim() : "",
           row: resolvedRow,
           col: finalCol,
@@ -1369,6 +2064,10 @@ async function handleStoreBottle(
         winery: created.winery,
         vintage: created.vintage,
         bottleSize: created.bottleSize,
+        price: created.price ?? null,
+        retailPrice: created.retailPrice ?? null,
+        drinkWindow: created.drinkWindow ?? "",
+        updatedAt: toIsoOrNull(created.updatedAt),
         location: loc,
       };
 
@@ -1433,6 +2132,344 @@ async function handleStoreBottle(
         ...(err.details ?? {}),
         ...(alternatives ? { alternatives } : {}),
       });
+    }
+    throw err;
+  }
+}
+
+const PATCHABLE_BOTTLE_FIELDS = [
+  "name",
+  "winery",
+  "vintage",
+  "type",
+  "sparkling",
+  "country",
+  "region",
+  "grapeVariety",
+  "price",
+  "retailPrice",
+  "notes",
+  "drinkWindow",
+  "disposition",
+] as const;
+
+async function handleUpdateBottle(
+  userId: string,
+  args: Record<string, unknown>
+): Promise<McpToolResult> {
+  const idemKey =
+    typeof args.idempotencyKey === "string" ? args.idempotencyKey.trim() : undefined;
+  const requestHash = idemKey ? hashIdempotentPayload(stripIdempotencyKey(args)) : "";
+  if (idemKey) {
+    const replay = await checkIdempotencyReplay(
+      userId,
+      idemKey,
+      "MCP",
+      "cellar_update_bottle",
+      requestHash
+    );
+    if (replay.status === "hit") {
+      return okResult("Replayed previously completed bottle update (idempotency hit).", {
+        replayed: true,
+        ...(replay.body as Record<string, unknown>),
+      });
+    }
+    if (replay.status === "mismatch") {
+      return errResult(
+        "Idempotency key was already used with a different request payload.",
+        { code: "IDEMPOTENCY_CONFLICT" }
+      );
+    }
+  }
+
+  const bottleId = typeof args.bottleId === "string" ? args.bottleId.trim() : "";
+  if (!bottleId) {
+    return errResult("Field 'bottleId' is required.", { code: "INVALID_ARGUMENTS" });
+  }
+
+  // Validate ALL supplied fields upfront before touching the database so an
+  // invalid value in any field never causes a partial update (#27, #26).
+  const patch: Record<string, unknown> = {};
+  let suppliedFieldCount = 0;
+
+  if (args.name !== undefined) {
+    suppliedFieldCount++;
+    const trimmed = (args.name as string).trim();
+    if (!trimmed) {
+      return errResult("Field 'name' cannot be empty.", { code: "INVALID_ARGUMENTS" });
+    }
+    if (trimmed.length > WINE_TEXT_LIMITS.short) {
+      return errResult(
+        `Field 'name' exceeds maximum length of ${WINE_TEXT_LIMITS.short} characters.`,
+        { code: "INVALID_ARGUMENTS" }
+      );
+    }
+    patch.name = trimmed;
+  }
+
+  for (const shortField of ["winery", "country", "region", "grapeVariety"] as const) {
+    if (args[shortField] !== undefined) {
+      suppliedFieldCount++;
+      const val = args[shortField] === null ? "" : (args[shortField] as string).trim();
+      if (val.length > WINE_TEXT_LIMITS.short) {
+        return errResult(
+          `Field '${shortField}' exceeds maximum length of ${WINE_TEXT_LIMITS.short} characters.`,
+          { code: "INVALID_ARGUMENTS" }
+        );
+      }
+      patch[shortField] = val;
+    }
+  }
+
+  if (args.notes !== undefined) {
+    suppliedFieldCount++;
+    const val = args.notes === null ? "" : (args.notes as string).trim();
+    if (val.length > WINE_TEXT_LIMITS.long) {
+      return errResult(
+        `Field 'notes' exceeds maximum length of ${WINE_TEXT_LIMITS.long} characters.`,
+        { code: "INVALID_ARGUMENTS" }
+      );
+    }
+    patch.notes = val;
+  }
+
+  if (args.vintage !== undefined) {
+    suppliedFieldCount++;
+    patch.vintage = args.vintage === null ? null : (args.vintage as number);
+  }
+
+  if (args.type !== undefined) {
+    suppliedFieldCount++;
+    const typeCheck = validateWineType(args.type as string);
+    if (!typeCheck.ok) {
+      return errResult(typeCheck.error, { code: "INVALID_ARGUMENTS" });
+    }
+    patch.type = typeCheck.value;
+  }
+
+  if (args.sparkling !== undefined) {
+    suppliedFieldCount++;
+    patch.sparkling = args.sparkling as boolean;
+  }
+
+  if (args.price !== undefined) {
+    suppliedFieldCount++;
+    patch.price = args.price === null ? null : (args.price as number);
+  }
+
+  if (args.retailPrice !== undefined) {
+    suppliedFieldCount++;
+    const rp = args.retailPrice === null ? null : (args.retailPrice as number);
+    patch.retailPrice = rp;
+    patch.retailPriceUpdatedAt = rp !== null ? new Date() : null;
+  }
+
+  if (args.drinkWindow !== undefined) {
+    suppliedFieldCount++;
+    const winCheck = validateDrinkWindowInput(args.drinkWindow as string | null);
+    if (!winCheck.ok) {
+      return errResult(winCheck.error, { code: "INVALID_ARGUMENTS" });
+    }
+    patch.drinkWindow = winCheck.normalized;
+  }
+
+  if (args.disposition !== undefined) {
+    suppliedFieldCount++;
+    const dispCheck = validateDisposition(args.disposition as string | null);
+    if (!dispCheck.ok) {
+      return errResult(dispCheck.error, { code: "INVALID_ARGUMENTS" });
+    }
+    patch.disposition = dispCheck.value;
+  }
+
+  if (suppliedFieldCount === 0) {
+    return errResult(
+      "Provide at least one editable field to update.",
+      { code: "INVALID_ARGUMENTS" }
+    );
+  }
+
+  let expectedUpdatedAtMs: number | null = null;
+  if (typeof args.expectedUpdatedAt === "string") {
+    const parsed = Date.parse(args.expectedUpdatedAt);
+    if (Number.isNaN(parsed)) {
+      return errResult(
+        `Invalid 'expectedUpdatedAt' timestamp '${args.expectedUpdatedAt}'.`,
+        { code: "INVALID_ARGUMENTS" }
+      );
+    }
+    expectedUpdatedAtMs = parsed;
+  }
+
+  const expLoc = args.expectedCurrentLocation as Record<string, unknown> | undefined;
+  const { walls, cabinets } = await loadCellarContext(userId);
+  const assessmentYear = new Date().getFullYear();
+
+  try {
+    const txOut = await prisma.$transaction(async (tx) => {
+      await lockWineForUpdate(tx, bottleId);
+
+      if (idemKey) {
+        const txReplay = await checkIdempotencyReplayInTx(
+          tx,
+          userId,
+          idemKey,
+          "MCP",
+          "cellar_update_bottle",
+          requestHash
+        );
+        if (txReplay.status === "hit") {
+          return {
+            replayed: true as const,
+            payload: txReplay.body as Record<string, unknown>,
+          };
+        }
+        if (txReplay.status === "mismatch") {
+          throw new McpTxAbort(
+            "Idempotency key was already used with a different request payload.",
+            "IDEMPOTENCY_CONFLICT"
+          );
+        }
+      }
+
+      const live = await tx.wine.findFirst({ where: { id: bottleId, userId } });
+      if (!live) {
+        throw new McpTxAbort(`Bottle '${bottleId}' not found.`, "NOT_FOUND");
+      }
+
+      if (expectedUpdatedAtMs !== null) {
+        const actualMs = live.updatedAt instanceof Date ? live.updatedAt.getTime() : NaN;
+        if (actualMs !== expectedUpdatedAtMs) {
+          throw new McpTxAbort(
+            "Bottle has been modified since it was last read. Re-read the bottle before applying corrections.",
+            "STALE_STATE",
+            {
+              actualUpdatedAt: toIsoOrNull(live.updatedAt),
+            }
+          );
+        }
+      }
+
+      if (expLoc && typeof expLoc === "object") {
+        if (
+          (expLoc.cabinetId !== undefined && live.cabinetId !== expLoc.cabinetId) ||
+          (expLoc.row !== undefined && live.row !== expLoc.row) ||
+          (expLoc.col !== undefined && live.col !== expLoc.col) ||
+          (expLoc.depth !== undefined && live.depth !== expLoc.depth)
+        ) {
+          throw new McpTxAbort(
+            "Bottle location has changed since it was last read. Re-read the bottle before applying corrections.",
+            "STALE_STATE",
+            {
+              actualLocation: {
+                cabinetId: live.cabinetId,
+                row: live.row,
+                col: live.col,
+                depth: live.depth,
+              },
+            }
+          );
+        }
+      }
+
+      // Compute exact field-level diff before mutating (single bottle only —
+      // never propagates to sibling copies or merges records).
+      const changes: Record<string, { before: unknown; after: unknown }> = {};
+      const changedFields: string[] = [];
+      const liveRecord = live as unknown as Record<string, unknown>;
+      for (const field of PATCHABLE_BOTTLE_FIELDS) {
+        if (!(field in patch)) continue;
+        const beforeVal = liveRecord[field] ?? (field === "vintage" || field === "price" || field === "retailPrice" ? null : "");
+        const afterVal = patch[field];
+        if (beforeVal !== afterVal) {
+          changedFields.push(field);
+          changes[field] = { before: beforeVal, after: afterVal };
+        }
+      }
+
+      // Update ONLY this single bottle (never propagates to siblings, never
+      // touches location/orientation/history).
+      const updated = await tx.wine.update({
+        where: { id: bottleId },
+        data: patch as Prisma.WineUpdateInput,
+      });
+
+      const loc = describeWineLocation(
+        {
+          cabinetId: updated.cabinetId,
+          row: updated.row,
+          col: updated.col,
+          depth: updated.depth,
+          orientation: (updated.orientation as BottleOrientation | null) ?? null,
+        },
+        cabinets,
+        walls
+      );
+
+      const formattedBottle = formatMcpBottle(updated, loc, assessmentYear);
+      const resPayload = {
+        bottleId: updated.id,
+        updatedAt: formattedBottle.updatedAt,
+        changedFields,
+        changes,
+        bottle: formattedBottle,
+        location: loc,
+      };
+
+      if (idemKey) {
+        await recordIdempotencyInTx(tx, {
+          userId,
+          key: idemKey,
+          method: "MCP",
+          path: "cellar_update_bottle",
+          requestHash,
+          statusCode: 200,
+          body: resPayload,
+        });
+      }
+
+      return { replayed: false as const, payload: resPayload };
+    });
+
+    if (txOut.replayed) {
+      return okResult("Replayed previously completed bottle update (idempotency hit).", {
+        replayed: true,
+        ...txOut.payload,
+      });
+    }
+
+    const changedList = (txOut.payload.changedFields as string[]).join(", ");
+    const b = txOut.payload.bottle as { name: string; vintage: number | null };
+    return okResult(
+      changedList
+        ? `Updated ${b.vintage ? `${b.vintage} ` : ""}${b.name} (${bottleId}): changed ${changedList}.`
+        : `Verified ${b.vintage ? `${b.vintage} ` : ""}${b.name} (${bottleId}): already matched requested values (no fields changed).`,
+      txOut.payload
+    );
+  } catch (err) {
+    if (idemKey && (err instanceof McpTxAbort || isUniqueConstraintError(err))) {
+      const replay = await checkIdempotencyReplay(
+        userId,
+        idemKey,
+        "MCP",
+        "cellar_update_bottle",
+        requestHash
+      );
+      if (replay.status === "hit") {
+        return okResult("Replayed previously completed bottle update (idempotency hit).", {
+          replayed: true,
+          ...(replay.body as Record<string, unknown>),
+        });
+      }
+      if (replay.status === "mismatch") {
+        return errResult(
+          "Idempotency key was already used with a different request payload.",
+          { code: "IDEMPOTENCY_CONFLICT" }
+        );
+      }
+    }
+    if (err instanceof McpTxAbort) {
+      return errResult(err.messageText, { code: err.code, ...(err.details ?? {}) });
     }
     throw err;
   }
@@ -2019,6 +3056,12 @@ async function handleConsumeBottle(
       ? args.rating
       : null;
   const notes = typeof args.notes === "string" ? args.notes : "";
+  const parsedConsumedAt = parseRemovedAtInput(
+    args.consumedAt as string | null | undefined
+  );
+  if (!parsedConsumedAt.ok) {
+    return errResult(parsedConsumedAt.error, { code: "INVALID_ARGUMENTS" });
+  }
 
   try {
     const payload = await prisma.$transaction(async (tx) => {
@@ -2086,6 +3129,7 @@ async function handleConsumeBottle(
           reason,
           consumeRating: rating,
           consumeNotes: notes,
+          removedAt: parsedConsumedAt.date,
         }),
       });
 
@@ -2097,6 +3141,10 @@ async function handleConsumeBottle(
         vintage: wine.vintage,
         bottleSize: wine.bottleSize,
         reason,
+        removedAt:
+          createdHistory.removedAt instanceof Date
+            ? createdHistory.removedAt.toISOString()
+            : (parsedConsumedAt.date?.toISOString() ?? new Date().toISOString()),
         freedLocation,
       };
 
@@ -2148,6 +3196,200 @@ async function handleConsumeBottle(
     if (code === "P2025") {
       return errResult(`Bottle '${bottleId}' was already consumed or removed.`, {
         code: "ALREADY_CONSUMED",
+      });
+    }
+    throw err;
+  }
+}
+
+async function handleRestoreBottle(
+  userId: string,
+  args: Record<string, unknown>
+): Promise<McpToolResult> {
+  const idemKey =
+    typeof args.idempotencyKey === "string" ? args.idempotencyKey.trim() : undefined;
+  const requestHash = idemKey ? hashIdempotentPayload(stripIdempotencyKey(args)) : "";
+  if (idemKey) {
+    const replay = await checkIdempotencyReplay(
+      userId,
+      idemKey,
+      "MCP",
+      "cellar_restore_bottle",
+      requestHash
+    );
+    if (replay.status === "hit") {
+      return okResult("Replayed previously completed restore (idempotency hit).", {
+        replayed: true,
+        ...(replay.body as Record<string, unknown>),
+      });
+    }
+    if (replay.status === "mismatch") {
+      return errResult(
+        "Idempotency key was already used with a different request payload.",
+        { code: "IDEMPOTENCY_CONFLICT" }
+      );
+    }
+  }
+
+  const historyId = typeof args.historyId === "string" ? args.historyId.trim() : "";
+  if (!historyId) {
+    return errResult("Field 'historyId' is required.", { code: "INVALID_ARGUMENTS" });
+  }
+
+  const restoreToOriginalSlot = args.restoreToOriginalSlot !== false;
+  const { walls, cabinets } = await loadCellarContext(userId);
+
+  try {
+    const txOut = await prisma.$transaction(async (tx) => {
+      // Lock the history row FIRST so two concurrent restores (with or without
+      // an idempotencyKey) serialize cleanly before any check or mutation (#29).
+      await lockHistoryForUpdate(tx, historyId);
+
+      if (idemKey) {
+        const txReplay = await checkIdempotencyReplayInTx(
+          tx,
+          userId,
+          idemKey,
+          "MCP",
+          "cellar_restore_bottle",
+          requestHash
+        );
+        if (txReplay.status === "hit") {
+          return {
+            replayed: true as const,
+            payload: txReplay.body as Record<string, unknown>,
+          };
+        }
+        if (txReplay.status === "mismatch") {
+          throw new McpTxAbort(
+            "Idempotency key was already used with a different request payload.",
+            "IDEMPOTENCY_CONFLICT"
+          );
+        }
+      }
+
+      const restored = await restoreBottleFromHistoryTx(
+        tx as unknown as RestoreTxClient,
+        userId,
+        historyId,
+        { restoreToOriginalSlot }
+      );
+      if (!restored.ok) {
+        throw new McpTxAbort(restored.error, restored.code);
+      }
+
+      const created = restored.wine;
+      const loc = describeWineLocation(
+        {
+          cabinetId: created.cabinetId,
+          row: created.row,
+          col: created.col,
+          depth: created.depth,
+          orientation: (created.orientation as BottleOrientation | null) ?? null,
+        },
+        cabinets,
+        walls
+      );
+      const formerLocation = restored.formerPlacement
+        ? describeWineLocation(
+            {
+              cabinetId: restored.formerPlacement.cabinetId,
+              row: restored.formerPlacement.row,
+              col: restored.formerPlacement.col,
+              depth: restored.formerPlacement.depth,
+              orientation: restored.formerPlacement.orientation,
+            },
+            cabinets,
+            walls
+          )
+        : null;
+
+      const resPayload: Record<string, unknown> = {
+        restored: true,
+        bottleId: created.id,
+        historyId,
+        originalBottleId: restored.historyItem.originalId ?? null,
+        name: created.name,
+        winery: created.winery,
+        vintage: created.vintage,
+        type: created.type,
+        sparkling: created.sparkling,
+        bottleSize: created.bottleSize,
+        recordedBottleSize: restored.recordedBottleSize,
+        drinkWindow: created.drinkWindow,
+        disposition: created.disposition,
+        price: created.price ?? null,
+        retailPrice: created.retailPrice ?? null,
+        placementStatus: restored.placementStatus,
+        missingSnapshotFields: restored.missingSnapshotFields,
+        warnings: restored.warnings,
+        formerLocation,
+        formerSlotOccupant: restored.formerSlotOccupant,
+        location: loc,
+        updatedAt: toIsoOrNull(created.updatedAt),
+      };
+
+      if (idemKey) {
+        await recordIdempotencyInTx(tx, {
+          userId,
+          key: idemKey,
+          method: "MCP",
+          path: "cellar_restore_bottle",
+          requestHash,
+          statusCode: 200,
+          body: resPayload,
+        });
+      }
+
+      return { replayed: false as const, payload: resPayload };
+    });
+
+    if (txOut.replayed) {
+      return okResult("Replayed previously completed restore (idempotency hit).", {
+        replayed: true,
+        ...txOut.payload,
+      });
+    }
+
+    const p = txOut.payload;
+    const locObj = p.location as { fullText: string };
+    const warningSuffix =
+      Array.isArray(p.warnings) && p.warnings.length > 0
+        ? ` Note: ${(p.warnings as string[]).join(" ")}`
+        : "";
+    return okResult(
+      `Restored ${p.vintage ? `${p.vintage} ` : ""}${p.name} (bottleId: ${p.bottleId}) to ${locObj.fullText} and removed history entry ${historyId}.${warningSuffix}`,
+      p
+    );
+  } catch (err) {
+    if (idemKey && (err instanceof McpTxAbort || isUniqueConstraintError(err))) {
+      const replay = await checkIdempotencyReplay(
+        userId,
+        idemKey,
+        "MCP",
+        "cellar_restore_bottle",
+        requestHash
+      );
+      if (replay.status === "hit") {
+        return okResult("Replayed previously completed restore (idempotency hit).", {
+          replayed: true,
+          ...(replay.body as Record<string, unknown>),
+        });
+      }
+      if (replay.status === "mismatch") {
+        return errResult(
+          "Idempotency key was already used with a different request payload.",
+          { code: "IDEMPOTENCY_CONFLICT" }
+        );
+      }
+    }
+    if (err instanceof McpTxAbort) {
+      return errResult(err.messageText, { code: err.code, ...(err.details ?? {}) });
+    }
+    const code = (err as { code?: string })?.code;
+    if (code === "P2025") {
+      return errResult(`History entry '${historyId}' was already restored or deleted.`, {
+        code: "ALREADY_RESTORED",
       });
     }
     throw err;

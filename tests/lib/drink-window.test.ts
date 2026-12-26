@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import {
   parseDrinkWindow,
+  validateDrinkWindowInput,
+  assessDrinkWindow,
   categorizeDrinkWindow,
   getEffectiveDisposition,
   getDrinkWindowStats,
@@ -91,6 +93,123 @@ describe("parseDrinkWindow", () => {
 
   it("trims whitespace and tolerates spaces around the dash", () => {
     expect(parseDrinkWindow("  2025 - 2030  ")).toEqual({ start: 2025, end: 2030 });
+  });
+
+  it("rejects reversed ranges as invalid", () => {
+    expect(parseDrinkWindow("2030-2025")).toEqual({ start: null, end: null });
+    expect(parseDrinkWindow("2030–2025")).toEqual({ start: null, end: null });
+  });
+});
+
+describe("validateDrinkWindowInput", () => {
+  it("normalizes valid ranges, en-dashes, single years, and clears on empty/null", () => {
+    expect(validateDrinkWindowInput("2025-2028")).toEqual({
+      ok: true,
+      normalized: "2025-2028",
+      startYear: 2025,
+      endYear: 2028,
+    });
+    expect(validateDrinkWindowInput("2025 – 2028")).toEqual({
+      ok: true,
+      normalized: "2025-2028",
+      startYear: 2025,
+      endYear: 2028,
+    });
+    expect(validateDrinkWindowInput("2028")).toEqual({
+      ok: true,
+      normalized: "2028",
+      startYear: 2028,
+      endYear: 2028,
+    });
+    expect(validateDrinkWindowInput("")).toEqual({
+      ok: true,
+      normalized: "",
+      startYear: null,
+      endYear: null,
+    });
+    expect(validateDrinkWindowInput(null)).toEqual({
+      ok: true,
+      normalized: "",
+      startYear: null,
+      endYear: null,
+    });
+  });
+
+  it("rejects reversed ranges, malformed strings, and out-of-range years", () => {
+    expect(validateDrinkWindowInput("2030-2025").ok).toBe(false);
+    expect(validateDrinkWindowInput("soon").ok).toBe(false);
+    expect(validateDrinkWindowInput("2025-").ok).toBe(false);
+    expect(validateDrinkWindowInput("1800-1850").ok).toBe(false);
+  });
+});
+
+describe("assessDrinkWindow", () => {
+  it("evaluates first year, final year, single-year, and past-peak for 2028", () => {
+    expect(assessDrinkWindow({ drinkWindow: "2025-2028" }, 2028)).toMatchObject({
+      windowStatus: "valid",
+      startYear: 2025,
+      endYear: 2028,
+      assessmentYear: 2028,
+      readiness: "drink-now",
+      readinessSource: "window",
+      effectiveDisposition: "D",
+    });
+    expect(assessDrinkWindow({ drinkWindow: "2028-2035" }, 2028)).toMatchObject({
+      windowStatus: "valid",
+      startYear: 2028,
+      endYear: 2035,
+      readiness: "drink-now",
+      readinessSource: "window",
+    });
+    expect(assessDrinkWindow({ drinkWindow: "2028" }, 2028)).toMatchObject({
+      windowStatus: "valid",
+      startYear: 2028,
+      endYear: 2028,
+      readiness: "drink-now",
+      readinessSource: "window",
+    });
+    expect(assessDrinkWindow({ drinkWindow: "2028" }, 2027).readiness).toBe("approaching");
+    expect(assessDrinkWindow({ drinkWindow: "2028" }, 2029).readiness).toBe("past-peak");
+    expect(assessDrinkWindow({ drinkWindow: "2025-2027" }, 2028)).toMatchObject({
+      windowStatus: "valid",
+      readiness: "past-peak",
+      readinessSource: "window",
+      effectiveDisposition: "P",
+    });
+  });
+
+  it("distinguishes missing/invalid windows from known hold and flags disposition fallback without inventing dates", () => {
+    expect(assessDrinkWindow({ drinkWindow: "", disposition: "" }, 2028)).toMatchObject({
+      windowStatus: "missing",
+      startYear: null,
+      endYear: null,
+      readiness: "unknown",
+      readinessSource: "none",
+      effectiveDisposition: "",
+    });
+    expect(assessDrinkWindow({ drinkWindow: "2030-2025", disposition: "" }, 2028)).toMatchObject({
+      windowStatus: "invalid",
+      startYear: null,
+      endYear: null,
+      readiness: "unknown",
+      readinessSource: "none",
+    });
+    expect(assessDrinkWindow({ drinkWindow: "", disposition: "H" }, 2028)).toMatchObject({
+      windowStatus: "missing",
+      startYear: null,
+      endYear: null,
+      readiness: "hold",
+      readinessSource: "disposition_fallback",
+      effectiveDisposition: "H",
+    });
+    expect(assessDrinkWindow({ drinkWindow: "2032-2040", disposition: "" }, 2028)).toMatchObject({
+      windowStatus: "valid",
+      startYear: 2032,
+      endYear: 2040,
+      readiness: "hold",
+      readinessSource: "window",
+      effectiveDisposition: "H",
+    });
   });
 });
 

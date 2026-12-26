@@ -170,14 +170,15 @@ export async function deleteWine(
   reason: string = "other",
   rating?: number | null,
   notes?: string,
-  userId?: string | null
+  userId?: string | null,
+  removedAt?: string
 ): Promise<void> {
   assertNotDemoClient("remove wines");
   invalidateReadCache();
   const uid = resolveUserId(userId);
-  if (isDev) { (await loadMockStore()).removeWine(wineId, reason, rating, notes); return; }
+  if (isDev) { (await loadMockStore()).removeWine(wineId, reason, rating, notes, removedAt); return; }
   const { removeWine } = await import("@/server/actions/wines");
-  const result = await removeWine(uid, wineId, reason, rating, notes);
+  const result = await removeWine(uid, wineId, reason, rating, notes, removedAt);
   if (!result.success) {
     throw new Error(result.error);
   }

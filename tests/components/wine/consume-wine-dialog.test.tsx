@@ -1,6 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { useState } from "react";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { ConsumeWineDialog } from "@/components/wine/consume-wine-dialog";
 import type { Wine } from "@/types/wine";
 
@@ -61,5 +61,57 @@ describe("ConsumeWineDialog", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Remove bottle" }));
     expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
+  });
+
+  it("supports backdating a consumption, rejects future dates, and resets date on cancel", async () => {
+    const onConsume = vi.fn(async () => {});
+    const onOpenChange = vi.fn();
+    render(
+      <ConsumeWineDialog
+        wine={WINE_A}
+        open={true}
+        onOpenChange={onOpenChange}
+        onConsume={onConsume}
+      />
+    );
+
+    const dateInput = screen.getByLabelText("Date") as HTMLInputElement;
+    const todayVal = dateInput.value;
+    expect(todayVal).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+    // Future date shows error and disables Confirm
+    fireEvent.click(screen.getByRole("button", { name: "Drank" }));
+    fireEvent.change(dateInput, { target: { value: "2099-01-01" } });
+    expect(screen.getByRole("alert")).toHaveTextContent(/cannot be in the future/i);
+    expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
+
+    // Past date shows "Reset to today", enables Confirm, and passes backdated value
+    fireEvent.change(dateInput, { target: { value: "2026-01-15" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "Reset to today" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => {
+      expect(onConsume).toHaveBeenCalledWith("w-1", "drank", null, undefined, "2026-01-15");
+    });
+  });
+
+  it("omits removedAt when keeping today's date", async () => {
+    const onConsume = vi.fn(async () => {});
+    render(
+      <ConsumeWineDialog
+        wine={WINE_A}
+        open={true}
+        onOpenChange={() => {}}
+        onConsume={onConsume}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Drank" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => {
+      expect(onConsume).toHaveBeenCalledWith("w-1", "drank", null, undefined, undefined);
+    });
   });
 });

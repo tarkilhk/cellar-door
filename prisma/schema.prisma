@@ -202,9 +202,10 @@ model Wine {
   bottleSize   String  @default("standard")
 
   // Ratings & pricing
-  userRating   Float?  // User's personal 0-5 rating
-  price        Float?  // Purchase price
-  retailPrice  Float?  // Current market/retail value
+  userRating           Float?    // User's personal 0-5 rating
+  price                Float?    // Purchase price
+  retailPrice          Float?    // Current market/retail value
+  retailPriceUpdatedAt DateTime? // When retailPrice was last explicitly recorded or updated
 
   // Details
   imageUrl     String  @default("")
@@ -298,12 +299,15 @@ model WineHistory {
   winery        String    @default("")
   vintage       Int?
   type          String    @default("")
+  sparkling     Boolean?  // Snapshot of sparkling flag (null on older history rows)
+  bottleSize    String?   // Snapshot of bottle format: half | standard | magnum | large (null on older rows)
   region        String    @default("")
   country       String    @default("")
   grapeVariety  String    @default("")
   rating        Float?
   consumeRating Float?    // Rating given at time of removal (0-5, 0.1 precision)
   consumeNotes  String    @default("") // Notes/tasting impressions at removal
+  notes         String?   // Snapshot of personal bottle notes before removal (null on older rows)
   price         Float?
   retailPrice   Float?    // Market value at time of removal
   imageUrl      String    @default("")
@@ -313,6 +317,13 @@ model WineHistory {
   disposition   String    @default("") // D=Drink, H=Hold, P=Past Peak
   drinkWindow   String    @default("") // e.g. "2025-2030"
   aiRatings     Json?     // {rating_ws, rating_rp, rating_jd, rating_ag}
+  // Former physical placement snapshot (wasPlaced=null on older rows before placement was captured)
+  wasPlaced     Boolean?
+  cabinetId     String?
+  row           Int?
+  col           Int?
+  depth         Int?
+  orientation   String?
   addedAt       DateTime?
   removedAt     DateTime  @default(now())
   reason        String    @default("other") // drank, gifted, sold, broken, spoiled, other

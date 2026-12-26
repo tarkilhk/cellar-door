@@ -26,6 +26,7 @@ interface WineRecord {
   imageUrl: string;
   price: number | null;
   retailPrice: number | null;
+  retailPriceUpdatedAt?: unknown;
   purchaseDate: string;
   drinkBy: string;
   notes: string;
@@ -71,6 +72,7 @@ export function serializeWine(wine: WineRecord) {
     imageUrl: wine.imageUrl,
     price: wine.price,
     retailPrice: wine.retailPrice,
+    retailPriceUpdatedAt: toISODate(wine.retailPriceUpdatedAt),
     purchaseDate: wine.purchaseDate,
     drinkBy: wine.drinkBy,
     notes: wine.notes,

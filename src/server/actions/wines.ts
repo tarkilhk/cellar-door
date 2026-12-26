@@ -28,7 +28,13 @@ import {
   runInCabinetTx,
   runInInteractiveTx,
 } from "@/server/wine-shared";
-import { wineHistoryData } from "@/server/wine-history-store";
+import {
+  parseRemovedAtInput,
+  restoreBottleFromHistoryTx,
+  wineHistoryData,
+  type HistoryRowSnapshot,
+  type RestoreTxClient,
+} from "@/server/wine-history-store";
 
 /** Bottle formats accepted by add/update. Kept in sync with types/wine BOTTLE_SIZE_ORDER
  *  (not imported — "use server" modules should not pull client-shared constants they
@@ -236,6 +242,7 @@ function wineCreateData(
     imageUrl: input.imageUrl ?? "",
     price: input.price ?? null,
     retailPrice: input.retailPrice ?? null,
+    ...(input.retailPrice != null ? { retailPriceUpdatedAt: new Date() } : {}),
     purchaseDate: input.purchaseDate ?? "",
     drinkBy: input.drinkBy ?? "",
     notes: input.notes ?? "",
@@ -463,7 +470,10 @@ export async function updateWine(
     ...(data.userRating !== undefined && { userRating: data.userRating }),
     ...(data.imageUrl !== undefined && { imageUrl: data.imageUrl }),
     ...(data.price !== undefined && { price: data.price }),
-    ...(data.retailPrice !== undefined && { retailPrice: data.retailPrice }),
+    ...(data.retailPrice !== undefined && {
+      retailPrice: data.retailPrice,
+      retailPriceUpdatedAt: data.retailPrice != null ? new Date() : null,
+    }),
     ...(data.purchaseDate !== undefined && { purchaseDate: data.purchaseDate }),
     ...(data.drinkBy !== undefined && { drinkBy: data.drinkBy }),
     ...(data.notes !== undefined && { notes: data.notes }),
@@ -575,7 +585,16 @@ export async function updateWine(
 
   // Propagate wine-level metadata to the user's other bottles of the same wine.
   // A patch is empty when only bottle-specific fields changed (location, notes).
-  propagateSharedFields(uid, existing, sharedFieldPatch(data as Record<string, unknown>));
+  propagateSharedFields(
+    uid,
+    existing,
+    sharedFieldPatch({
+      ...(data as Record<string, unknown>),
+      ...(data.retailPrice !== undefined
+        ? { retailPriceUpdatedAt: data.retailPrice != null ? new Date() : null }
+        : {}),
+    })
+  );
 
   // If aiRatings was just set/updated (e.g. AI enrichment filled them in
   // after the bottle was added manually), seed the community baseline.
@@ -666,11 +685,16 @@ export async function removeWine(
   wineId: string,
   reason: string = "other",
   consumeRating?: number | null,
-  consumeNotes?: string
+  consumeNotes?: string,
+  removedAt?: string | Date | null
 ): Promise<{ success: true } | { success: false; error: string }> {
   try {
     await assertNotDemo("remove wines");
     const uid = await resolveServerUserId(userId);
+    const parsedDate = parseRemovedAtInput(removedAt);
+    if (!parsedDate.ok) {
+      return { success: false, error: parsedDate.error };
+    }
     // Get the wine first for history
     const wine = await prisma.wine.findFirst({
       where: { id: wineId, userId: uid },
@@ -683,7 +707,12 @@ export async function removeWine(
     // Move to history then delete in a transaction
     await prisma.$transaction([
       prisma.wineHistory.create({
-        data: wineHistoryData(uid, wine, { reason, consumeRating, consumeNotes }),
+        data: wineHistoryData(uid, wine, {
+          reason,
+          consumeRating,
+          consumeNotes,
+          removedAt: parsedDate.date,
+        }),
       }),
       prisma.wine.delete({
         where: { id: wineId },
@@ -866,6 +895,15 @@ function mapHistoryItem(
     disposition: r.disposition,
     drinkWindow: r.drinkWindow,
     aiRatings: r.aiRatings as Record<string, number | null> | null,
+    sparkling: (r as { sparkling?: boolean | null }).sparkling ?? null,
+    bottleSize: (r as { bottleSize?: string | null }).bottleSize ?? null,
+    notes: (r as { notes?: string | null }).notes ?? null,
+    wasPlaced: (r as { wasPlaced?: boolean | null }).wasPlaced ?? null,
+    cabinetId: (r as { cabinetId?: string | null }).cabinetId ?? null,
+    row: (r as { row?: number | null }).row ?? null,
+    col: (r as { col?: number | null }).col ?? null,
+    depth: (r as { depth?: number | null }).depth ?? null,
+    orientation: (r as { orientation?: string | null }).orientation ?? null,
     addedAt: r.addedAt?.toISOString() ?? null,
     removedAt: r.removedAt.toISOString(),
     reason: r.reason,
@@ -1038,37 +1076,17 @@ export async function restoreWineFromHistory(
   });
   if (!historyItem) throw new Error("History item not found");
 
-  // Re-create the wine from the history entry. Create + history-delete are
-  // one transaction: if they ran separately, a failure in between left the
-  // bottle restored AND the history entry alive, so a second tap of Restore
-  // created a duplicate bottle.
   const wine = await prisma.$transaction(async (tx) => {
-    const created = await tx.wine.create({
-      data: {
-        userId: uid,
-        name: historyItem.name,
-        winery: historyItem.winery || "",
-        vintage: historyItem.vintage,
-        type: historyItem.type || "red",
-        region: historyItem.region || "",
-        country: historyItem.country || "",
-        grapeVariety: historyItem.grapeVariety || "",
-        imageUrl: historyItem.imageUrl || "",
-        price: historyItem.price,
-        retailPrice: historyItem.retailPrice,
-        description: historyItem.description || "",
-        foodPairings: historyItem.foodPairings || "",
-        alcohol: historyItem.alcohol || "",
-        disposition: historyItem.disposition || "",
-        drinkWindow: historyItem.drinkWindow || "",
-        aiRatings: historyItem.aiRatings ?? Prisma.JsonNull,
-      },
-    });
-
-    // Remove the history entry since it's been restored
-    await tx.wineHistory.delete({ where: { id: historyItemId } });
-
-    return created;
+    const res = await restoreBottleFromHistoryTx(
+      tx as unknown as RestoreTxClient,
+      uid,
+      historyItemId,
+      { fallbackHistoryItem: historyItem as unknown as HistoryRowSnapshot }
+    );
+    if (!res.ok) {
+      throw new Error(res.error);
+    }
+    return res.wine;
   });
 
   return mapWrittenWine(wine);

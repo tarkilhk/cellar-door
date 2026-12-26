@@ -876,9 +876,14 @@ export const mockStore = {
     };
     return wines[index];
   },
-  removeWine: (wineId: string, reason: string = "other", rating?: number | null, _notes?: string) => {
+  removeWine: (wineId: string, reason: string = "other", rating?: number | null, _notes?: string, removedAt?: string) => {
     const wine = wines.find((w) => w.id === wineId);
     if (wine) {
+      const resolvedRemovedAt = removedAt
+        ? /^\d{4}-\d{2}-\d{2}$/.test(removedAt)
+          ? `${removedAt}T12:00:00.000Z`
+          : new Date(removedAt).toISOString()
+        : new Date().toISOString();
       // Move to history
       const historyItem: WineHistoryItem = {
         id: `hist-${String(nextHistNum++).padStart(3, "0")}`,
@@ -903,7 +908,7 @@ export const mockStore = {
         drinkWindow: wine.drinkWindow,
         aiRatings: wine.aiRatings as Record<string, number | null> | null,
         addedAt: wine.addedAt,
-        removedAt: new Date().toISOString(),
+        removedAt: resolvedRemovedAt,
         reason,
       };
       history.push(historyItem);

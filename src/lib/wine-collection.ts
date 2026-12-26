@@ -53,10 +53,15 @@ export async function consumeWineAndSync(
     setWines,
     setSelectedWine,
     setDetailOpen,
-  }: SyncTargets & { setDetailOpen: (open: boolean) => void }
+  }: SyncTargets & { setDetailOpen: (open: boolean) => void },
+  removedAt?: string
 ): Promise<void> {
   try {
-    await deleteWine(wineId, reason, rating, notes, userId);
+    if (removedAt !== undefined) {
+      await deleteWine(wineId, reason, rating, notes, userId, removedAt);
+    } else {
+      await deleteWine(wineId, reason, rating, notes, userId);
+    }
     setWines((prev) => prev.filter((w) => w.id !== wineId));
     setSelectedWine?.(null);
     setDetailOpen(false);

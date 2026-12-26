@@ -6,7 +6,7 @@ import {
   apiError,
   corsHeaders,
 } from "@/lib/api-auth";
-import { wineHistoryData } from "@/server/wine-history-store";
+import { parseRemovedAtInput, wineHistoryData } from "@/server/wine-history-store";
 import {
   checkIdempotencyReplay,
   hashIdempotentPayload,
@@ -80,6 +80,23 @@ export async function POST(
       : null;
   const notes = typeof body.notes === "string" ? body.notes : "";
 
+  // Support optional backdated consumption timestamp via `consumedAt` (canonical)
+  // or `removedAt` alias. Reject conflicting values or invalid/future dates.
+  const hasConsumedAt = body.consumedAt !== undefined;
+  const hasRemovedAt = body.removedAt !== undefined;
+  if (hasConsumedAt && hasRemovedAt && body.consumedAt !== body.removedAt) {
+    return apiError(
+      "Conflicting 'consumedAt' and 'removedAt' values; provide only 'consumedAt'.",
+      400,
+      { code: "INVALID_ARGUMENTS" }
+    );
+  }
+  const rawDate = hasConsumedAt ? body.consumedAt : body.removedAt;
+  const parsedDate = parseRemovedAtInput(rawDate as string | null | undefined);
+  if (!parsedDate.ok) {
+    return apiError(parsedDate.error, 400, { code: "INVALID_ARGUMENTS" });
+  }
+
   try {
     const payload = await prisma.$transaction(async (tx) => {
       if (typeof tx.wine.deleteMany === "function") {
@@ -96,6 +113,7 @@ export async function POST(
           reason,
           consumeRating: rating,
           consumeNotes: notes,
+          removedAt: parsedDate.date,
         }),
       });
 
@@ -104,6 +122,10 @@ export async function POST(
         wineId: id,
         historyId: historyRow.id,
         reason,
+        removedAt:
+          historyRow.removedAt instanceof Date
+            ? historyRow.removedAt.toISOString()
+            : (parsedDate.date?.toISOString() ?? new Date().toISOString()),
         freedLocation: wine.cabinetId
           ? {
               cabinetId: wine.cabinetId,

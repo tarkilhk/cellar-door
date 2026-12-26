@@ -617,14 +617,22 @@ export function useCellar() {
       wineId: string,
       reason: string,
       rating?: number | null,
-      notes?: string
+      notes?: string,
+      removedAt?: string
     ) => {
-      await consumeWineAndSync(wineId, reason, rating, notes, {
-        userId,
-        setWines,
-        setSelectedWine,
-        setDetailOpen,
-      });
+      await consumeWineAndSync(
+        wineId,
+        reason,
+        rating,
+        notes,
+        {
+          userId,
+          setWines,
+          setSelectedWine,
+          setDetailOpen,
+        },
+        removedAt
+      );
     },
     [userId, setWines, setSelectedWine, setDetailOpen]
   );

@@ -149,6 +149,7 @@ export async function PUT(
       }),
       ...(body.retailPrice !== undefined && {
         retailPrice: body.retailPrice != null ? Number(body.retailPrice) : null,
+        retailPriceUpdatedAt: body.retailPrice != null ? new Date() : null,
       }),
       ...(body.purchaseDate !== undefined && { purchaseDate: body.purchaseDate as string }),
       ...(body.drinkBy !== undefined && { drinkBy: body.drinkBy as string }),
@@ -269,7 +270,16 @@ export async function PUT(
 
     // Copy shared wine-level metadata onto the user's other bottles of the
     // same wine, exactly as the updateWine server action does.
-    propagateSharedFields(user.id, existing, sharedFieldPatch(body));
+    propagateSharedFields(
+      user.id,
+      existing,
+      sharedFieldPatch({
+        ...body,
+        ...(body.retailPrice !== undefined
+          ? { retailPriceUpdatedAt: body.retailPrice != null ? new Date() : null }
+          : {}),
+      })
+    );
 
     return apiSuccess(serializeWine(wine));
   } catch (err) {

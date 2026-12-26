@@ -9,6 +9,27 @@ import type { Wine } from "@/types/wine";
 // ─── Types ────────────────────────────────────────────────────
 
 export type DrinkCategory = "drink-now" | "approaching" | "past-peak" | "hold";
+export type DrinkReadiness = DrinkCategory | "unknown";
+export type DrinkWindowStatus = "valid" | "missing" | "invalid";
+export type DrinkReadinessSource = "window" | "disposition_fallback" | "none";
+
+export interface DrinkWindowAssessment {
+  recordedWindow: string;
+  windowStatus: DrinkWindowStatus;
+  startYear: number | null;
+  endYear: number | null;
+  assessmentYear: number;
+  readiness: DrinkReadiness;
+  readinessSource: DrinkReadinessSource;
+  effectiveDisposition: "D" | "H" | "P" | "";
+}
+
+export type DrinkWindowValidationResult =
+  | { ok: true; normalized: string; startYear: number | null; endYear: number | null }
+  | { ok: false; error: string };
+
+const MIN_WINDOW_YEAR = 1900;
+const MAX_WINDOW_YEAR = 2200;
 
 export const DRINK_CATEGORY_LABELS: Record<DrinkCategory, string> = {
   "drink-now": "Drink Now",
@@ -29,6 +50,7 @@ export const DRINK_CATEGORY_COLORS: Record<DrinkCategory, string> = {
 /**
  * Parse the `drinkWindow` field into start/end years.
  * Handles formats: "2025-2030", "2025–2030", "2025", "", null.
+ * Rejects reversed ranges (start > end) as invalid.
  */
 export function parseDrinkWindow(
   drinkWindow: string | null | undefined
@@ -40,7 +62,10 @@ export function parseDrinkWindow(
   // "2025-2030" or "2025–2030" (en-dash)
   const rangeMatch = trimmed.match(/^(\d{4})\s*[-–]\s*(\d{4})$/);
   if (rangeMatch) {
-    return { start: Number(rangeMatch[1]), end: Number(rangeMatch[2]) };
+    const start = Number(rangeMatch[1]);
+    const end = Number(rangeMatch[2]);
+    if (start > end) return { start: null, end: null };
+    return { start, end };
   }
 
   // Single year "2025"
@@ -51,6 +76,153 @@ export function parseDrinkWindow(
   }
 
   return { start: null, end: null };
+}
+
+/**
+ * Validate and normalize a user- or MCP-supplied drinking window string.
+ * Empty string or null clears the window (normalized to "").
+ * Accepts "YYYY" or "YYYY-YYYY" (hyphen or en-dash) with start <= end.
+ */
+export function validateDrinkWindowInput(
+  raw: string | null | undefined
+): DrinkWindowValidationResult {
+  if (raw === null || raw === undefined) {
+    return { ok: true, normalized: "", startYear: null, endYear: null };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: true, normalized: "", startYear: null, endYear: null };
+  }
+
+  const rangeMatch = trimmed.match(/^(\d{4})\s*[-–]\s*(\d{4})$/);
+  if (rangeMatch) {
+    const start = Number(rangeMatch[1]);
+    const end = Number(rangeMatch[2]);
+    if (start < MIN_WINDOW_YEAR || start > MAX_WINDOW_YEAR || end < MIN_WINDOW_YEAR || end > MAX_WINDOW_YEAR) {
+      return {
+        ok: false,
+        error: `Drinking window years must be between ${MIN_WINDOW_YEAR} and ${MAX_WINDOW_YEAR}.`,
+      };
+    }
+    if (start > end) {
+      return {
+        ok: false,
+        error: `Drinking window '${trimmed}' is reversed (start year ${start} is after end year ${end}).`,
+      };
+    }
+    return { ok: true, normalized: `${start}-${end}`, startYear: start, endYear: end };
+  }
+
+  const singleMatch = trimmed.match(/^(\d{4})$/);
+  if (singleMatch) {
+    const year = Number(singleMatch[1]);
+    if (year < MIN_WINDOW_YEAR || year > MAX_WINDOW_YEAR) {
+      return {
+        ok: false,
+        error: `Drinking window year must be between ${MIN_WINDOW_YEAR} and ${MAX_WINDOW_YEAR}.`,
+      };
+    }
+    return { ok: true, normalized: `${year}`, startYear: year, endYear: year };
+  }
+
+  return {
+    ok: false,
+    error: `Invalid drinking window '${trimmed}'. Expected 'YYYY' or 'YYYY-YYYY' (e.g. '2025-2030'), or empty/null to clear.`,
+  };
+}
+
+/**
+ * Full drinking-window assessment for a wine at a given assessment year.
+ *
+ * Uses the exact same validity & year-boundary rules as `parseDrinkWindow` and
+ * `categorizeDrinkWindow`, while keeping missing/invalid windows distinct from
+ * a known hold recommendation and flagging when stored `disposition` is used
+ * as a fallback. Never invents start or end dates.
+ */
+export function assessDrinkWindow(
+  wine: { drinkWindow?: string | null; disposition?: string | null },
+  assessmentYear: number = new Date().getFullYear()
+): DrinkWindowAssessment {
+  const recordedWindow = (wine.drinkWindow ?? "").trim();
+  const { start, end } = parseDrinkWindow(recordedWindow);
+
+  if (start !== null && end !== null) {
+    let readiness: DrinkCategory;
+    let effectiveDisposition: "D" | "H" | "P";
+    if (assessmentYear > end) {
+      readiness = "past-peak";
+      effectiveDisposition = "P";
+    } else if (assessmentYear >= start) {
+      readiness = "drink-now";
+      effectiveDisposition = "D";
+    } else if (start - assessmentYear <= 2) {
+      readiness = "approaching";
+      effectiveDisposition = "H";
+    } else {
+      readiness = "hold";
+      effectiveDisposition = "H";
+    }
+    return {
+      recordedWindow,
+      windowStatus: "valid",
+      startYear: start,
+      endYear: end,
+      assessmentYear,
+      readiness,
+      readinessSource: "window",
+      effectiveDisposition,
+    };
+  }
+
+  const windowStatus: DrinkWindowStatus = recordedWindow ? "invalid" : "missing";
+  const d = (wine.disposition ?? "").trim().toUpperCase();
+  if (d === "D") {
+    return {
+      recordedWindow,
+      windowStatus,
+      startYear: null,
+      endYear: null,
+      assessmentYear,
+      readiness: "drink-now",
+      readinessSource: "disposition_fallback",
+      effectiveDisposition: "D",
+    };
+  }
+  if (d === "H") {
+    return {
+      recordedWindow,
+      windowStatus,
+      startYear: null,
+      endYear: null,
+      assessmentYear,
+      readiness: "hold",
+      readinessSource: "disposition_fallback",
+      effectiveDisposition: "H",
+    };
+  }
+  if (d === "P") {
+    return {
+      recordedWindow,
+      windowStatus,
+      startYear: null,
+      endYear: null,
+      assessmentYear,
+      readiness: "past-peak",
+      readinessSource: "disposition_fallback",
+      effectiveDisposition: "P",
+    };
+  }
+
+  return {
+    recordedWindow,
+    windowStatus,
+    startYear: null,
+    endYear: null,
+    assessmentYear,
+    readiness: "unknown",
+    readinessSource: "none",
+    effectiveDisposition: "",
+  };
 }
 
 // ─── Categorization ───────────────────────────────────────────

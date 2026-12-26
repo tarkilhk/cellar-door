@@ -288,6 +288,16 @@ export interface WineHistoryItem {
   disposition: string;
   drinkWindow: string;
   aiRatings: Record<string, number | null> | null;
+  /** Serialized WineHistory row fields (optional for backwards compatibility with older snapshots) */
+  sparkling?: boolean | null;
+  bottleSize?: string | null;
+  notes?: string | null;
+  wasPlaced?: boolean | null;
+  cabinetId?: string | null;
+  row?: number | null;
+  col?: number | null;
+  depth?: number | null;
+  orientation?: string | null;
   addedAt: string | null;
   removedAt: string;
   reason: string;

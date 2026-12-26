@@ -57,6 +57,12 @@ export function sharedFieldPatch(source: Record<string, unknown>): Record<string
     if (value === undefined) continue;
     patch[field] = field === "type" && value ? (value as string).toLowerCase() : value;
   }
+  if (source.retailPriceUpdatedAt !== undefined) {
+    const v = source.retailPriceUpdatedAt;
+    if (v === null) patch.retailPriceUpdatedAt = null;
+    else if (v instanceof Date) patch.retailPriceUpdatedAt = v;
+    else if (typeof v === "string") patch.retailPriceUpdatedAt = new Date(v);
+  }
   if (source.aiRatings !== undefined) patch.aiRatings = source.aiRatings ?? null;
   if (source.tastingNotes !== undefined) patch.tastingNotes = source.tastingNotes || null;
   if (source.aiEnrichedAt !== undefined) {
@@ -130,6 +136,21 @@ export async function lockWineForUpdate(
   if (typeof tx.$queryRaw === "function") {
     await (tx.$queryRaw as (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>)`
       SELECT id FROM "Wine" WHERE id = ${wineId} FOR UPDATE
+    `;
+  }
+}
+
+/**
+ * Serialize concurrent restore attempts on one WineHistory row using a
+ * row-level lock inside a Prisma interactive transaction.
+ */
+export async function lockHistoryForUpdate(
+  tx: { $queryRaw?: unknown },
+  historyId: string
+): Promise<void> {
+  if (typeof tx.$queryRaw === "function") {
+    await (tx.$queryRaw as (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>)`
+      SELECT id FROM "WineHistory" WHERE id = ${historyId} FOR UPDATE
     `;
   }
 }
