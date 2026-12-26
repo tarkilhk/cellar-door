@@ -1,0 +1,74 @@
+name: Build and Push Docker Image to GHCR
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: docker-ghcr-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute image metadata
+        id: meta
+        run: |
+          PRISMA_VERSION=$(node -p "(require('./package.json').dependencies?.prisma || require('./package.json').devDependencies?.prisma).replace(/^[^0-9]*/, '')")
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          IMAGE="ghcr.io/${OWNER}/cellar-door"
+
+          TAGS="${IMAGE}:${SHORT_SHA}"
+          if [[ "${{ github.ref }}" == "refs/heads/master" || "${{ github.ref }}" == "refs/heads/main" ]]; then
+            TAGS="${TAGS}"$'\n'"${IMAGE}:latest"
+          fi
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG_VER="${GITHUB_REF_NAME#v}"
+            TAGS="${TAGS}"$'\n'"${IMAGE}:${TAG_VER}"$'\n'"${IMAGE}:latest"
+          fi
+
+          echo "prisma_version=${PRISMA_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          {
+            echo "tags<<EOF"
+            echo "${TAGS}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.homelab.prisma_version=${{ steps.meta.outputs.prisma_version }}
+          build-args: |
+            PRISMA_VERSION=${{ steps.meta.outputs.prisma_version }}
+            NEXT_PUBLIC_SINGLE_USER_MODE=true
+            NEXT_PUBLIC_DEFAULT_TIER=PREMIUM
+            NEXT_PUBLIC_SITE_URL=${{ vars.NEXT_PUBLIC_SITE_URL || 'https://cellar-door.hollinger.asia' }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
