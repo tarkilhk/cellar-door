@@ -11,6 +11,8 @@ export interface CabinetGridProps {
   onSlotClick?: (row: number, col: number) => void;
   /** Called when a slot in a deep rack is clicked (depth >= 2) */
   onDepthSlotClick?: (row: number, col: number, wines: Wine[]) => void;
+  /** Called when the user pulls out an interleaved shelf to inspect its top-down view */
+  onInterleavedShelfClick?: (rowIndex: number, shelf: ShelfDescriptor) => void;
   compact?: boolean;
   /** Edit mode: render editHeader instead of static header, wrap rows in EditableRow */
   editable?: boolean;
@@ -71,6 +73,10 @@ export interface WineSlotProps {
   effectiveOrientation?: BottleOrientation | null;
   /** True when the bottle is intentionally flipped opposite the shelf's pattern. */
   isOrientationOverride?: boolean;
+  /** Optional custom slot size classes (e.g. recessed back-row neck slots on staggered interleaved shelves). */
+  slotSizeClass?: string;
+  /** Render in staggered nested style (position conveys front/back; hides repetitive B/N badges unless overridden). */
+  staggeredInterleaved?: boolean;
   /** Accessible slot description (e.g. shelf + position + orientation). */
   slotAriaLabel?: string;
   /** True when an active cellar filter excludes this occupied bottle (dimmed, still occupied). */
@@ -88,6 +94,8 @@ export interface GridRowProps {
   onWineLongPress?: (wine: Wine, position: { x: number; y: number }) => void;
   onSlotClick?: (row: number, col: number) => void;
   onDepthSlotClick?: (row: number, col: number, wines: Wine[]) => void;
+  /** Called when the user pulls out an interleaved shelf to inspect its top-down view */
+  onInterleavedShelfClick?: (rowIndex: number, shelf: ShelfDescriptor) => void;
   isLastRow: boolean;
   suppressTooltip?: boolean;
   editable?: boolean;

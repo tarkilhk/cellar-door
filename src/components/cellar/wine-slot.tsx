@@ -101,6 +101,7 @@ function EmptySlot({
   highlighted,
   editable,
   expectedOrientation,
+  staggeredInterleaved,
   slotAriaLabel,
   onClick,
   emptyDropRef,
@@ -114,6 +115,7 @@ function EmptySlot({
   highlighted?: boolean;
   editable?: boolean;
   expectedOrientation?: BottleOrientation | null;
+  staggeredInterleaved?: boolean;
   slotAriaLabel?: string;
   onClick?: () => void;
   emptyDropRef: React.RefObject<HTMLDivElement | null>;
@@ -132,13 +134,15 @@ function EmptySlot({
       className={cn(
         size,
         "shrink-0 rounded-full border border-dashed transition-all cursor-pointer flex items-center justify-center group/slot relative",
-        highlighted ? "z-20 scale-[1.2] animate-pulse" : "z-[1]",
+        highlighted ? "z-30 scale-[1.2] animate-pulse" : "z-[1] hover:z-20",
         highlighted
           ? "border-solid border-[#facc15] bg-[#facc15]/15 ring-2 ring-[#facc15]/60"
           : isDropTarget
-            ? "border-emerald-400/70 bg-emerald-500/25 ring-2 ring-emerald-400/40 scale-110"
+            ? "border-emerald-400/70 bg-emerald-500/25 ring-2 ring-emerald-400/40 scale-110 z-20"
             : isNeckExpected
-              ? "border-white/20 bg-white/[0.02] hover:bg-white/8 hover:border-white/35"
+              ? staggeredInterleaved
+                ? "border-white/22 bg-[#080814]/50 hover:bg-white/10 hover:border-white/40"
+                : "border-white/20 bg-white/[0.02] hover:bg-white/8 hover:border-white/35"
               : isBaseExpected
                 ? "border-white/25 bg-white/[0.04] hover:bg-white/10 hover:border-white/40"
                 : "border-white/8 bg-white/[0.02] hover:bg-white/8 hover:border-white/25",
@@ -156,26 +160,38 @@ function EmptySlot({
         if (e.key === "Enter" || e.key === " ") onClick?.();
       }}
     >
-      {/* Interleaved empty cue: wide dashed base circle + "B" vs centered narrow neck ring + "N" */}
+      {/* Interleaved empty cue: wide base ring vs centered recessed neck ring */}
       {isNeckExpected ? (
         <span
           aria-hidden="true"
           className={cn(
-            "rounded-full border border-dashed border-white/45 flex items-center justify-center text-[8px] font-semibold text-white/55 pointer-events-none group-hover/slot:opacity-0 transition-opacity",
-            compact ? "h-4 w-4" : "h-5 w-5"
+            "rounded-full border border-dashed border-white/40 flex items-center justify-center text-[8px] font-semibold text-white/55 pointer-events-none group-hover/slot:opacity-0 transition-opacity",
+            staggeredInterleaved
+              ? compact
+                ? "h-3 w-3"
+                : "h-4 w-4"
+              : compact
+                ? "h-4 w-4"
+                : "h-5 w-5"
           )}
         >
-          N
+          {staggeredInterleaved ? null : "N"}
         </span>
       ) : isBaseExpected ? (
         <span
           aria-hidden="true"
           className={cn(
-            "rounded-full border border-white/30 bg-white/[0.04] flex items-center justify-center text-[8px] font-semibold text-white/55 pointer-events-none group-hover/slot:opacity-0 transition-opacity",
-            compact ? "h-5 w-5" : "h-7 w-7"
+            "rounded-full border border-white/25 bg-white/[0.03] flex items-center justify-center text-[8px] font-semibold text-white/55 pointer-events-none group-hover/slot:opacity-0 transition-opacity",
+            staggeredInterleaved
+              ? compact
+                ? "h-4 w-4"
+                : "h-[26px] w-[26px]"
+              : compact
+                ? "h-5 w-5"
+                : "h-7 w-7"
           )}
         >
-          B
+          {staggeredInterleaved ? null : "B"}
         </span>
       ) : (
         <span
@@ -239,6 +255,7 @@ function FilledSlotContent({
   highlighted,
   effectiveOrientation,
   isOrientationOverride,
+  staggeredInterleaved,
   slotAriaLabel,
   dimmed,
   isDragging,
@@ -256,6 +273,7 @@ function FilledSlotContent({
   highlighted?: boolean;
   effectiveOrientation?: BottleOrientation | null;
   isOrientationOverride?: boolean;
+  staggeredInterleaved?: boolean;
   slotAriaLabel?: string;
   dimmed?: boolean;
   isDragging: boolean;
@@ -273,6 +291,8 @@ function FilledSlotContent({
   const showDepth = depth >= 2 && allWines.length > 1;
   const isNeckOut = effectiveOrientation === "neck";
   const isBaseOut = effectiveOrientation === "base";
+  const showOrientationBadge =
+    !!effectiveOrientation && (!staggeredInterleaved || !!isOrientationOverride);
 
   return (
     <div
@@ -284,23 +304,33 @@ function FilledSlotContent({
       className={cn(
         size,
         "shrink-0 rounded-full cursor-pointer flex items-center justify-center text-[10px] font-bold transition-all select-none relative z-[1]",
-        !editable && "hover:scale-[1.15] hover:z-10",
+        !editable && "hover:scale-[1.15] hover:z-20",
         isDragging && "opacity-30 scale-90",
         dimmed && !isDragging && "opacity-25 saturate-50",
-        highlighted && "scale-[1.2] z-20 animate-pulse",
+        highlighted && "scale-[1.2] z-30 animate-pulse",
         compact
           ? "before:content-[''] before:absolute before:rounded-full before:-inset-2"
           : "before:content-[''] before:absolute before:rounded-full before:-inset-0.5"
       )}
       style={{
-        backgroundColor: isNeckOut ? "rgba(18, 12, 10, 0.72)" : bgColor,
-        borderWidth: 2,
-        borderStyle: isNeckOut ? "dashed" : "solid",
-        borderColor: highlighted ? "#facc15" : borderColor,
+        backgroundColor: isNeckOut
+          ? staggeredInterleaved
+            ? "rgba(12, 10, 24, 0.9)"
+            : "rgba(18, 12, 10, 0.72)"
+          : bgColor,
+        borderWidth: isNeckOut && staggeredInterleaved ? 1.5 : 2,
+        borderStyle: isNeckOut && !staggeredInterleaved ? "dashed" : "solid",
+        borderColor: highlighted
+          ? "#facc15"
+          : isNeckOut && staggeredInterleaved
+            ? "rgba(255,255,255,0.22)"
+            : borderColor,
         color: isLightWineType(wine.type) ? "#333" : "#fff",
         boxShadow: highlighted
           ? `0 0 0 3px rgba(250,204,21,0.5), 0 0 16px rgba(250,204,21,0.4), 0 2px 6px rgba(0,0,0,0.4)`
-          : `0 2px 6px rgba(0,0,0,0.4), inset 0 -2px 4px rgba(0,0,0,0.3), 0 0 8px rgba(50,100,255,0.15)`,
+          : isBaseOut && staggeredInterleaved
+            ? `0 3px 7px rgba(0,0,0,0.55), inset 0 -2px 4px rgba(0,0,0,0.35)`
+            : `0 2px 6px rgba(0,0,0,0.4), inset 0 -2px 4px rgba(0,0,0,0.3), 0 0 8px rgba(50,100,255,0.15)`,
         ...dragHandleProps.style,
       }}
       {...(editable
@@ -325,7 +355,7 @@ function FilledSlotContent({
             height: "56%",
             backgroundColor: bgColor,
             border: `2px solid ${borderColor}`,
-            boxShadow: "0 0 0 1px rgba(255,255,255,0.45)",
+            boxShadow: "0 0 0 1px rgba(255,255,255,0.4)",
           }}
         />
       )}
@@ -341,7 +371,7 @@ function FilledSlotContent({
           }}
         />
       )}
-      {effectiveOrientation && (
+      {showOrientationBadge && (
         <span
           aria-hidden="true"
           className={cn(
@@ -432,10 +462,12 @@ export function WineSlot({
   expectedOrientation,
   effectiveOrientation,
   isOrientationOverride,
+  slotSizeClass,
+  staggeredInterleaved,
   slotAriaLabel,
   dimmed,
 }: WineSlotProps) {
-  const size = compact ? "h-7 w-7" : "h-10 w-10";
+  const size = slotSizeClass ?? (compact ? "h-7 w-7" : "h-10 w-10");
 
   const isTouch = isTouchDevice();
   const bgColorForDrag = wine ? getWineColor(wine.type) : undefined;
@@ -476,6 +508,7 @@ export function WineSlot({
         highlighted={slotHighlighted}
         editable={editable}
         expectedOrientation={expectedOrientation}
+        staggeredInterleaved={staggeredInterleaved}
         slotAriaLabel={slotAriaLabel}
         onClick={onClick}
         emptyDropRef={emptyDropRef as React.RefObject<HTMLDivElement | null>}
@@ -496,6 +529,7 @@ export function WineSlot({
       highlighted={highlighted}
       effectiveOrientation={effectiveOrientation}
       isOrientationOverride={isOrientationOverride}
+      staggeredInterleaved={staggeredInterleaved}
       slotAriaLabel={slotAriaLabel}
       dimmed={dimmed}
       isDragging={isDragging}

@@ -48,6 +48,7 @@ import {
   getRowDepth,
   normalizeWallZones,
   orientationPhrase,
+  type ShelfDescriptor,
 } from "@/lib/cellar/layout";
 import type { HighlightSlot } from "@/components/cellar/cabinet-grid-types";
 import type { SectionTemplate } from "@/components/cellar/storage-type-picker";
@@ -474,6 +475,38 @@ export function useCellar() {
     },
     []
   );
+
+  // Interleaved shelf pull-out view (top-down drawer sheet)
+  const [interleavedShelfView, setInterleavedShelfView] = useState<{
+    cabinetId: string;
+    rowIndex: number;
+    shelf: ShelfDescriptor;
+    sectionName: string;
+  } | null>(null);
+  const [interleavedShelfViewOpen, setInterleavedShelfViewOpen] = useState(false);
+
+  const handleInterleavedShelfClick = useCallback(
+    (
+      cabinetId: string,
+      rowIndex: number,
+      shelf: ShelfDescriptor,
+      sectionName: string
+    ) => {
+      setInterleavedShelfView({ cabinetId, rowIndex, shelf, sectionName });
+      setInterleavedShelfViewOpen(true);
+    },
+    []
+  );
+
+  // Reactive wine data for the interleaved shelf drawer sheet
+  const interleavedShelfWines = useMemo(() => {
+    if (!interleavedShelfView) return [];
+    return wines.filter(
+      (w) =>
+        w.cabinetId === interleavedShelfView.cabinetId &&
+        w.row === interleavedShelfView.rowIndex
+    );
+  }, [interleavedShelfView, wines]);
 
   // Bulk zone view
   const [bulkZoneView, setBulkZoneView] = useState<{
@@ -1362,6 +1395,12 @@ export function useCellar() {
       depthViewOpen,
       setDepthViewOpen,
       handleDepthSlotClick,
+
+      interleavedShelfView,
+      interleavedShelfViewOpen,
+      setInterleavedShelfViewOpen,
+      handleInterleavedShelfClick,
+      interleavedShelfWines,
 
       bulkZoneView,
       bulkZoneViewOpen,

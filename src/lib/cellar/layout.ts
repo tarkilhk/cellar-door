@@ -117,6 +117,66 @@ export function getMaxColsInCabinet(cabinet: Pick<Cabinet, "rows" | "cols" | "ro
   return max;
 }
 
+/**
+ * Compute pixel width of a single slotted row's bottle track.
+ * - Normal rows lay out `cols` slots side-by-side (`slotPx` + `2px` gap).
+ * - Interleaved rows nest odd indices in the upper valleys between even
+ *   indices (e.g. 11 positions = 6 front bases + 5 back necks), so a real
+ *   6-front wine fridge renders at 6-bottle width instead of 11.
+ */
+export function getRowTrackPixelWidth(
+  cols: number,
+  interleaved: boolean,
+  compact = false
+): number {
+  if (cols <= 0) return 0;
+  const frontSlotPx = compact ? 28 : 40;
+  if (!interleaved || cols === 1) {
+    const gapPx = 2;
+    return cols * frontSlotPx + Math.max(0, cols - 1) * gapPx;
+  }
+  const frontGapPx = compact ? 2 : 4;
+  const pitchPx = frontSlotPx + frontGapPx;
+  const backSlotPx = compact ? 24 : 34;
+  const backOffsetLeftPx = pitchPx / 2 + (frontSlotPx - backSlotPx) / 2;
+  const backGapPx = pitchPx - backSlotPx;
+
+  const frontCount = Math.ceil(cols / 2);
+  const backCount = Math.floor(cols / 2);
+  const frontWidth =
+    frontCount * frontSlotPx + Math.max(0, frontCount - 1) * frontGapPx;
+  const backRightEdge =
+    backCount > 0
+      ? backOffsetLeftPx +
+        backCount * backSlotPx +
+        Math.max(0, backCount - 1) * backGapPx
+      : 0;
+  return Math.max(frontWidth, backRightEdge);
+}
+
+/**
+ * Compute the widest visual bottle track (in pixels) across all slotted rows
+ * in a cabinet, accounting for interleaved rows taking ~half the frontage width.
+ */
+export function getMaxRowTrackPixelWidth(
+  cabinet: Pick<Cabinet, "rows" | "cols" | "storageRows" | "rowConfigs">,
+  compact = false
+): number {
+  const bulkRows = new Set((cabinet.storageRows ?? []).map((sr) => sr.row));
+  let maxPx = 0;
+  for (let r = 0; r < cabinet.rows; r++) {
+    if (bulkRows.has(r)) continue;
+    const rc = getRowConfig(cabinet, r);
+    const cols = getRowCols(cabinet, r);
+    const w = getRowTrackPixelWidth(cols, rc?.interleaved === true, compact);
+    if (w > maxPx) maxPx = w;
+  }
+  if (maxPx === 0) {
+    return getRowTrackPixelWidth(cabinet.cols, false, compact);
+  }
+  return maxPx;
+}
+
 // ── Orientation helpers (Issue #3) ──────────────────────────
 
 export function oppositeOrientation(o: BottleOrientation): BottleOrientation {

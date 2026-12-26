@@ -8,6 +8,8 @@ import {
   findDisplacedBottlesForCabinetEdit,
   getEffectiveOrientation,
   getExpectedOrientation,
+  getMaxRowTrackPixelWidth,
+  getRowTrackPixelWidth,
   normalizeRowConfigs,
   normalizeWallZones,
 } from "@/lib/cellar/layout";
@@ -289,5 +291,24 @@ describe("cellar layout helpers", () => {
     expect(evaluateBottleFit("magnum", { isBulk: false, maxSize: "standard", maxSizeExplicit: false })).toBe("incompatible");
     expect(evaluateBottleFit("magnum", { isBulk: false, maxSize: "magnum", maxSizeExplicit: true })).toBe("confirmed");
     expect(evaluateBottleFit("magnum", { isBulk: true, maxSize: "standard", maxSizeExplicit: false })).toBe("unknown");
+  });
+
+  it("computes staggered 6-front width for 11-bottle interleaved shelves", () => {
+    // 11 flat slots = 11 * 40 + 10 * 2 = 460px
+    expect(getRowTrackPixelWidth(11, false)).toBe(460);
+    // 11 interleaved slots = 6 front bases (6 * 40 + 5 * 4 = 260px), 5 back necks tucked within
+    expect(getRowTrackPixelWidth(11, true)).toBe(260);
+    // 10 interleaved slots = 5 front (216px) + 5 back shifted right (25 + 5*34 + 4*10 = 235px)
+    expect(getRowTrackPixelWidth(10, true)).toBe(235);
+
+    const fridge = makeCabinet({
+      rows: 2,
+      cols: 11,
+      rowConfigs: [
+        { row: 0, interleaved: true, leftOrientation: "base" },
+        { row: 1, interleaved: true, leftOrientation: "base" },
+      ],
+    });
+    expect(getMaxRowTrackPixelWidth(fridge)).toBe(260);
   });
 });

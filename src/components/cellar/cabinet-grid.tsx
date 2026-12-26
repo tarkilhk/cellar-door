@@ -7,7 +7,7 @@ import {
   buildWallShelfMap,
   calcCabinetCapacity,
   formatShelfHeading,
-  getMaxColsInCabinet,
+  getMaxRowTrackPixelWidth,
   getRowCols,
   getRowDepth,
   type ShelfDescriptor,
@@ -27,6 +27,7 @@ export function CabinetGrid({
   onWineLongPress,
   onSlotClick,
   onDepthSlotClick,
+  onInterleavedShelfClick,
   compact = false,
   editable = false,
   moveOnly = false,
@@ -87,7 +88,6 @@ export function CabinetGrid({
       : null;
 
   const effectiveRows = cabinet.rows;
-  const maxCols = getMaxColsInCabinet(cabinet);
 
   // Resolve shelf descriptors (falls back to standalone numbering if caller didn't pass wall shelf map)
   const shelfMap = useMemo(
@@ -121,8 +121,11 @@ export function CabinetGrid({
   // Calculate total capacity (honors per-row cols/depth overrides + bulk storage rows)
   const totalCapacity = calcCabinetCapacity(cabinet);
 
-  // Compute container width from widest row in section
-  const rawGridWidth = maxCols * 40 + (maxCols - 1) * 2 + 12 + 16;
+  // Compute container width from widest visual row in section (interleaved
+  // rows nest odd indices above even indices, so an 11-bottle shelf fits in
+  // 6-bottle frontage width instead of stretching 11 circles across).
+  const maxTrackWidth = getMaxRowTrackPixelWidth(cabinet, compact);
+  const rawGridWidth = maxTrackWidth + 12 + 16;
   const allRowsAreStorage = effectiveRows > 0 && Array.from({ length: effectiveRows }, (_, r) => storageRowMap.has(r)).every(Boolean);
   const gridContentWidth = allRowsAreStorage ? Math.max(rawGridWidth, 320) : rawGridWidth;
 
@@ -142,6 +145,7 @@ export function CabinetGrid({
     onWineLongPress,
     onSlotClick,
     onDepthSlotClick,
+    onInterleavedShelfClick,
     onWineDrop,
     onBulkZoneClick,
     onRowStorageDrop,
@@ -276,6 +280,7 @@ function buildRowElements({
   onWineLongPress,
   onSlotClick,
   onDepthSlotClick,
+  onInterleavedShelfClick,
   onWineDrop,
   onBulkZoneClick,
   onRowStorageDrop,
@@ -300,6 +305,7 @@ function buildRowElements({
   onWineLongPress?: (wine: Wine, position: { x: number; y: number }) => void;
   onSlotClick?: (row: number, col: number) => void;
   onDepthSlotClick?: (row: number, col: number, wines: Wine[]) => void;
+  onInterleavedShelfClick?: (rowIndex: number, shelf: ShelfDescriptor) => void;
   onWineDrop?: (wineId: string, targetRow: number, targetCol: number) => void;
   onBulkZoneClick?: (rowIndex: number, storageRow: StorageRow, wines: Wine[]) => void;
   onRowStorageDrop?: (rowIndex: number, type: "slots" | "bulk") => void;
@@ -365,6 +371,9 @@ function buildRowElements({
           onWineLongPress={onWineLongPress}
           onSlotClick={onSlotClick}
           onDepthSlotClick={onDepthSlotClick}
+          onInterleavedShelfClick={
+            !isStructEdit ? onInterleavedShelfClick : undefined
+          }
           isLastRow={rowIndex === effectiveRows - 1 || storageRowMap.has(rowIndex + 1)}
           suppressTooltip={editable}
           editable={editable}

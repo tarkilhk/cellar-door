@@ -3,6 +3,7 @@ import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { ViewModeGrid } from "@/components/cellar/view-mode-grid";
 import { DepthSideView } from "@/components/cellar/depth-side-view";
+import { InterleavedShelfView } from "@/components/cellar/interleaved-shelf-view";
 import { EditModeProvider, useEditMode } from "@/components/cellar/edit-mode-context";
 import { EditModeView } from "@/components/cellar/edit-mode-view";
 import { DragDropProvider } from "@/components/cellar/drag-drop-context";
@@ -310,5 +311,94 @@ describe("Fridge layout features (Issues #3, #4, #5, #6)", () => {
       "1",
       "2",
     ]);
+  });
+
+  it("renders 11-slot interleaved shelves as staggered 6-front + 5-back rows and opens the top-down shelf drawer", () => {
+    const wall = makeWall();
+    const cab = makeCabinet({
+      id: "c-bn",
+      zoneId: "z-lower",
+      name: "Wine Rack",
+      rows: 1,
+      cols: 11,
+      rowConfigs: [{ row: 0, label: "Bordeaux", interleaved: true, leftOrientation: "base" }],
+    });
+    const wines = [
+      makeWine({ id: "w-f1", cabinetId: "c-bn", row: 0, col: 0, name: "Château Margaux" }),
+      makeWine({ id: "w-b1", cabinetId: "c-bn", row: 0, col: 1, name: "Pichon Lalande" }),
+    ];
+    const onPullShelf = vi.fn();
+
+    const { container } = render(
+      <TooltipProvider>
+        <DragDropProvider>
+          <ViewModeGrid
+            wallCabinets={[cab]}
+            selectedWall={wall}
+            walls={[wall]}
+            cabinets={[cab]}
+            displayWines={wines}
+            moveMode={false}
+            highlightedWineId={null}
+            allTags={[]}
+            onWineClick={vi.fn()}
+            onWineLongPress={vi.fn()}
+            onWineDrop={vi.fn()}
+            onSlotClick={vi.fn()}
+            onDepthSlotClick={vi.fn()}
+            onInterleavedShelfClick={onPullShelf}
+            onBulkZoneClick={vi.fn()}
+            onEnterEditMode={vi.fn()}
+            onWallChanges={vi.fn().mockResolvedValue(undefined)}
+            onWallsChanged={vi.fn().mockResolvedValue(undefined)}
+            onAddWine={vi.fn().mockResolvedValue(undefined)}
+          />
+        </DragDropProvider>
+      </TooltipProvider>
+    );
+
+    // Staggered layout: 6 front slots + 5 back slots
+    expect(container.querySelector('[data-staggered-interleaved="true"]')).toBeTruthy();
+    const frontTier = container.querySelector('[data-tier="front"]');
+    const backTier = container.querySelector('[data-tier="back"]');
+    expect(frontTier?.querySelectorAll('[role="button"]')).toHaveLength(6);
+    expect(backTier?.querySelectorAll('[role="button"]')).toHaveLength(5);
+
+    // Pull 6+5 button triggers top-down drawer callback
+    const pullBtn = screen.getByRole("button", { name: /Pull out shelf 1 · Bordeaux/i });
+    fireEvent.click(pullBtn);
+    expect(onPullShelf).toHaveBeenCalledTimes(1);
+    expect(onPullShelf.mock.calls[0][0]).toBe("c-bn");
+    expect(onPullShelf.mock.calls[0][1]).toBe(0);
+
+    // Top-down InterleavedShelfView renders all 11 interlocking silhouettes and routes clicks
+    const onWineClick = vi.fn();
+    const onEmptySlotClick = vi.fn();
+    render(
+      <InterleavedShelfView
+        open
+        onOpenChange={vi.fn()}
+        shelf={onPullShelf.mock.calls[0][2]}
+        sectionName="Wine Rack"
+        wines={wines}
+        onWineClick={onWineClick}
+        onEmptySlotClick={onEmptySlotClick}
+      />
+    );
+
+    expect(screen.getByText(/Front Row \(1 \/ 6\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Back Row \(1 \/ 5\)/i)).toBeInTheDocument();
+
+    // Clicking a filled back bottle in the top-down SVG opens that wine
+    const backBottleSvg = document.querySelector('[data-topdown-col="1"]');
+    expect(backBottleSvg).toBeTruthy();
+    fireEvent.click(backBottleSvg!);
+    expect(onWineClick).toHaveBeenCalledWith(wines[1]);
+
+    // Clicking an empty back slot in the top-down SVG targets that exact colIndex (3)
+    const emptyBackSvg = document.querySelector('[data-topdown-col="3"]');
+    expect(emptyBackSvg).toBeTruthy();
+    fireEvent.click(emptyBackSvg!);
+    expect(onEmptySlotClick).toHaveBeenCalledWith(3);
   });
 });

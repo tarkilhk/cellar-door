@@ -361,6 +361,7 @@ function CellarPageInner() {
           onWineDrop={mode.handleWineMoveInMode}
           onSlotClick={handleSlotClick}
           onDepthSlotClick={dialogs.handleDepthSlotClick}
+          onInterleavedShelfClick={dialogs.handleInterleavedShelfClick}
           onBulkZoneClick={dialogs.handleBulkZoneClick}
           onEnterEditMode={mode.handleEnterEditMode}
           onWallChanges={actions.handleWallChanges}

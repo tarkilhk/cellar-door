@@ -1,7 +1,13 @@
 import { memo } from "react";
+import { PanelTopOpen } from "lucide-react";
 import type { GridRowProps } from "./cabinet-grid-types";
 import type { BottleOrientation } from "@/types/wine";
-import { formatShelfHeading, oppositeOrientation, orientationPhrase } from "@/lib/cellar/layout";
+import {
+  formatShelfHeading,
+  getRowTrackPixelWidth,
+  oppositeOrientation,
+  orientationPhrase,
+} from "@/lib/cellar/layout";
 import { WineSlot } from "./wine-slot";
 
 // Memoized: a highlight flash or slot glow touches one column of one row, and
@@ -19,6 +25,7 @@ export const GridRow = memo(function GridRow({
   onWineLongPress,
   onSlotClick,
   onDepthSlotClick,
+  onInterleavedShelfClick,
   isLastRow,
   suppressTooltip,
   editable,
@@ -30,11 +37,13 @@ export const GridRow = memo(function GridRow({
   matchedWineIds,
 }: GridRowProps) {
   const interleaved = shelf?.interleaved === true;
+  const isStaggered = interleaved && cols > 1;
   const leftOrientation: BottleOrientation = shelf?.leftOrientation === "neck" ? "neck" : "base";
   const shelfPrefix = shelf ? formatShelfHeading(shelf) : `Row ${rowIndex + 1}`;
+  const frontCount = Math.ceil(cols / 2);
+  const backCount = Math.floor(cols / 2);
 
-  const cells = [];
-  for (let colIndex = 0; colIndex < cols; colIndex++) {
+  const buildSlot = (colIndex: number, isBackTier: boolean) => {
     const key = `${rowIndex}-${colIndex}`;
     const winesAtPos = wineMap.get(key) || [];
     const frontWine = winesAtPos.length > 0 ? winesAtPos[0] : undefined;
@@ -60,7 +69,8 @@ export const GridRow = memo(function GridRow({
       expectedOrientation !== null &&
       manualOrientation !== expectedOrientation;
 
-    const posText = `position ${colIndex + 1}`;
+    const tierLabel = isStaggered ? (isBackTier ? "back row, " : "front row, ") : "";
+    const posText = `${tierLabel}position ${colIndex + 1}`;
     const orientText = frontWine
       ? effectiveOrientation
         ? `, ${orientationPhrase(effectiveOrientation)}`
@@ -77,7 +87,7 @@ export const GridRow = memo(function GridRow({
       matchedWineIds != null &&
       !winesAtPos.some((w) => matchedWineIds.has(w.id));
 
-    cells.push(
+    return (
       <WineSlot
         key={key}
         cabinetId={cabinetId}
@@ -85,6 +95,14 @@ export const GridRow = memo(function GridRow({
         allWines={winesAtPos}
         depth={depth}
         compact={compact}
+        slotSizeClass={
+          isStaggered && isBackTier
+            ? compact
+              ? "h-6 w-6"
+              : "h-[34px] w-[34px]"
+            : undefined
+        }
+        staggeredInterleaved={isStaggered}
         suppressTooltip={suppressTooltip}
         editable={editable}
         onWineDrop={onWineDrop}
@@ -113,39 +131,124 @@ export const GridRow = memo(function GridRow({
         }
       />
     );
+  };
+
+  // Staggered interleaved geometry: even indices (0, 2, 4…) form the front row
+  // resting on the shelf rail; odd indices (1, 3, 5…) nestle in the valleys
+  // directly above them so a 6+5 fridge shelf renders 6 bottles wide.
+  const frontSlotPx = compact ? 28 : 40;
+  const frontGapPx = compact ? 2 : 4;
+  const pitchPx = frontSlotPx + frontGapPx;
+  const backSlotPx = compact ? 24 : 34;
+  const backOffsetLeftPx = pitchPx / 2 + (frontSlotPx - backSlotPx) / 2;
+  const backGapPx = pitchPx - backSlotPx;
+  const staggeredWidth = isStaggered
+    ? getRowTrackPixelWidth(cols, true, compact)
+    : 0;
+  const staggeredHeight = compact ? 48 : 66;
+
+  const frontCells = [];
+  const backCells = [];
+  const flatCells = [];
+  if (isStaggered) {
+    for (let colIndex = 0; colIndex < cols; colIndex++) {
+      if (colIndex % 2 === 0) {
+        frontCells.push(buildSlot(colIndex, false));
+      } else {
+        backCells.push(buildSlot(colIndex, true));
+      }
+    }
+  } else {
+    for (let colIndex = 0; colIndex < cols; colIndex++) {
+      flatCells.push(buildSlot(colIndex, false));
+    }
   }
 
   return (
     <div className="relative mb-0.5">
       {showShelfHeader && shelf && (
-        <div className="flex items-center justify-between gap-2 px-1 pt-0.5 pb-0.5 text-[11px] leading-tight">
+        <div className="flex items-center justify-between gap-2 px-1 pt-0.5 pb-1 text-[11px] leading-tight">
           <span
             className="font-medium break-words min-w-0"
-            style={{ color: "rgba(245,230,202,0.85)" }}
+            style={{ color: "rgba(245,230,202,0.88)" }}
           >
             {shelfPrefix}
           </span>
-          {interleaved && (
-            <span
-              className="text-[9px] uppercase tracking-wider shrink-0"
-              style={{ color: "rgba(245,230,202,0.55)" }}
-            >
-              {leftOrientation === "neck" ? "N·B" : "B·N"}
-            </span>
+          {interleaved &&
+            (onInterleavedShelfClick ? (
+              <button
+                type="button"
+                onClick={() => onInterleavedShelfClick(rowIndex, shelf)}
+                aria-label={`Pull out shelf ${shelfPrefix} (${frontCount} front, ${backCount} back)`}
+                title="Pull out shelf for top-down layout and bottle details"
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium shrink-0 cursor-pointer transition-[background-color,border-color,transform] duration-150 ease-out active:scale-[0.97] hover:bg-amber-400/25 hover:border-amber-300/65"
+                style={{
+                  background: "rgba(196, 151, 59, 0.18)",
+                  border: "1px solid rgba(212, 168, 72, 0.42)",
+                  color: "rgba(245, 230, 202, 0.92)",
+                }}
+              >
+                <PanelTopOpen className="h-2.5 w-2.5 opacity-85" />
+                <span>
+                  Pull {frontCount}+{backCount}
+                </span>
+              </button>
+            ) : (
+              <span
+                className="text-[9px] tracking-wider shrink-0"
+                style={{ color: "rgba(245,230,202,0.55)" }}
+              >
+                {frontCount}+{backCount}
+              </span>
+            ))}
+        </div>
+      )}
+
+      {isStaggered ? (
+        <div
+          className="relative pb-1 w-full"
+          data-staggered-interleaved="true"
+          style={{ minWidth: staggeredWidth, height: staggeredHeight + 4 }}
+        >
+          {/* Back row (odd indices) rendered first in DOM order; neither row
+              wrapper sets z-index so hovering or highlighting a back bottle
+              lifts it cleanly above the front row. */}
+          <div
+            className="absolute top-0 flex items-center"
+            data-tier="back"
+            style={{ left: backOffsetLeftPx, gap: backGapPx }}
+          >
+            {backCells}
+          </div>
+          <div
+            className="absolute bottom-1 left-0 flex items-center"
+            data-tier="front"
+            style={{ gap: frontGapPx }}
+          >
+            {frontCells}
+          </div>
+          {!isLastRow && (
+            <div
+              className="absolute bottom-[-2px] left-0 right-0 h-[3px] rounded-b-sm pointer-events-none z-0"
+              style={{
+                background: `linear-gradient(90deg, var(--rack-shelf-edge) 0%, var(--rack-shelf) 50%, var(--rack-shelf-edge) 100%)`,
+              }}
+            />
+          )}
+        </div>
+      ) : (
+        <div className="flex gap-0.5 relative">
+          {flatCells}
+          {!isLastRow && (
+            <div
+              className="absolute bottom-[-2px] left-0 right-0 h-[3px] rounded-b-sm pointer-events-none z-0"
+              style={{
+                background: `linear-gradient(90deg, var(--rack-shelf-edge) 0%, var(--rack-shelf) 50%, var(--rack-shelf-edge) 100%)`,
+              }}
+            />
           )}
         </div>
       )}
-      <div className="flex gap-0.5 relative">
-        {cells}
-        {!isLastRow && (
-          <div
-            className="absolute bottom-[-2px] left-0 right-0 h-[3px] rounded-b-sm pointer-events-none z-0"
-            style={{
-              background: `linear-gradient(90deg, var(--rack-shelf-edge) 0%, var(--rack-shelf) 50%, var(--rack-shelf-edge) 100%)`,
-            }}
-          />
-        )}
-      </div>
     </div>
   );
 });

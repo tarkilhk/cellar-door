@@ -5,6 +5,7 @@ import { WineDetailDialog } from "@/components/wine/wine-detail-dialog";
 import { WineListScanDialog } from "@/components/wine/wine-list-scan-dialog";
 import { ConsumeWineDialog } from "@/components/wine/consume-wine-dialog";
 import { DepthSideView } from "@/components/cellar/depth-side-view";
+import { InterleavedShelfView } from "@/components/cellar/interleaved-shelf-view";
 import { BulkZoneSideView } from "@/components/cellar/bulk-zone-side-view";
 import { BulkConfigDialog } from "@/components/cellar/bulk-config-dialog";
 import {
@@ -59,6 +60,26 @@ export function CellarDialogs({ store }: { store: CellarStore }) {
     dialogs.setBulkZoneViewOpen(false);
     setTimeout(() => mode.handleWineLongPress(), 200);
   };
+  const openWineFromInterleavedShelf = (wine: Wine) => {
+    dialogs.setInterleavedShelfViewOpen(false);
+    setTimeout(() => actions.handleWineClick(wine), 200);
+  };
+  const longPressFromInterleavedShelf = () => {
+    dialogs.setInterleavedShelfViewOpen(false);
+    setTimeout(() => mode.handleWineLongPress(), 200);
+  };
+  const addWineIntoInterleavedSlot = (colIndex: number) => {
+    dialogs.setInterleavedShelfViewOpen(false);
+    if (dialogs.interleavedShelfView) {
+      dialogs.setPendingSlot({
+        cabinetId: dialogs.interleavedShelfView.cabinetId,
+        row: dialogs.interleavedShelfView.rowIndex,
+        col: colIndex,
+        depth: 0,
+      });
+    }
+    setTimeout(() => dialogs.setAddWineOpen(true), 200);
+  };
 
   return (
     <>
@@ -75,6 +96,21 @@ export function CellarDialogs({ store }: { store: CellarStore }) {
           onWineClick={openWineFromDepthView}
           onWineLongPress={longPressFromDepthView}
           onEmptySlotClick={addWineIntoDepthSlot}
+          onBatchRemove={actions.handleBatchRemoveWines}
+        />
+      )}
+
+      {/* Interleaved Shelf Pull-Out Top-Down View */}
+      {dialogs.interleavedShelfView && (
+        <InterleavedShelfView
+          open={dialogs.interleavedShelfViewOpen}
+          onOpenChange={dialogs.setInterleavedShelfViewOpen}
+          shelf={dialogs.interleavedShelfView.shelf}
+          sectionName={dialogs.interleavedShelfView.sectionName}
+          wines={dialogs.interleavedShelfWines}
+          onWineClick={openWineFromInterleavedShelf}
+          onWineLongPress={longPressFromInterleavedShelf}
+          onEmptySlotClick={addWineIntoInterleavedSlot}
           onBatchRemove={actions.handleBatchRemoveWines}
         />
       )}

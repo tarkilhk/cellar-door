@@ -47,6 +47,12 @@ interface ViewModeGridProps {
     depth: number,
     sectionName: string
   ) => void;
+  onInterleavedShelfClick?: (
+    cabinetId: string,
+    rowIndex: number,
+    shelf: ShelfDescriptor,
+    sectionName: string
+  ) => void;
   onBulkZoneClick: (
     cabinetId: string,
     rowIndex: number,
@@ -74,6 +80,7 @@ const CabinetGridWrapper = memo(function CabinetGridWrapper({
   onWineDrop,
   onSlotClick,
   onDepthSlotClick,
+  onInterleavedShelfClick,
   onBulkZoneClick,
   highlightedWineId,
   highlightedSlot,
@@ -88,6 +95,7 @@ const CabinetGridWrapper = memo(function CabinetGridWrapper({
   onWineDrop: ViewModeGridProps["onWineDrop"];
   onSlotClick: ViewModeGridProps["onSlotClick"];
   onDepthSlotClick: ViewModeGridProps["onDepthSlotClick"];
+  onInterleavedShelfClick?: ViewModeGridProps["onInterleavedShelfClick"];
   onBulkZoneClick: ViewModeGridProps["onBulkZoneClick"];
   highlightedWineId: ViewModeGridProps["highlightedWineId"];
   highlightedSlot: ViewModeGridProps["highlightedSlot"];
@@ -119,6 +127,12 @@ const CabinetGridWrapper = memo(function CabinetGridWrapper({
     [onBulkZoneClick, cabinet.id, cabinet.name]
   );
 
+  const handleInterleavedShelfClick = useCallback(
+    (rowIndex: number, shelf: ShelfDescriptor) =>
+      onInterleavedShelfClick?.(cabinet.id, rowIndex, shelf, cabinet.name),
+    [onInterleavedShelfClick, cabinet.id, cabinet.name]
+  );
+
   if (moveMode) {
     return (
       <CabinetGrid
@@ -145,6 +159,9 @@ const CabinetGridWrapper = memo(function CabinetGridWrapper({
       onWineLongPress={onWineLongPress}
       onSlotClick={handleSlotClick}
       onDepthSlotClick={handleDepthSlotClick}
+      onInterleavedShelfClick={
+        onInterleavedShelfClick ? handleInterleavedShelfClick : undefined
+      }
       onBulkZoneClick={handleBulkZoneClick}
       highlightedWineId={highlightedWineId}
       highlightedSlot={highlightedSlot}
@@ -169,6 +186,7 @@ export const ViewModeGrid = memo(function ViewModeGrid({
   onWineDrop,
   onSlotClick,
   onDepthSlotClick,
+  onInterleavedShelfClick,
   onBulkZoneClick,
   onEnterEditMode,
   onWallChanges,
@@ -224,6 +242,7 @@ export const ViewModeGrid = memo(function ViewModeGrid({
           onWineDrop={onWineDrop}
           onSlotClick={onSlotClick}
           onDepthSlotClick={onDepthSlotClick}
+          onInterleavedShelfClick={onInterleavedShelfClick}
           onBulkZoneClick={onBulkZoneClick}
           highlightedWineId={cabinetOwnsHighlight ? highlightedWineId : null}
           highlightedSlot={
