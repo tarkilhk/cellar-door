@@ -146,7 +146,9 @@ export function EditModeProvider({ children }: { children: ReactNode }) {
       const fromIdx = arr.findIndex((s) => s.id === fromId);
       if (fromIdx === -1) return prev;
       const [item] = arr.splice(fromIdx, 1);
-      const bounded = Math.max(0, Math.min(arr.length, toIndex));
+      // DropZone index is measured against the pre-removal list; adjust when moving downward/rightward
+      const adjusted = toIndex > fromIdx ? toIndex - 1 : toIndex;
+      const bounded = Math.max(0, Math.min(arr.length, adjusted));
       arr.splice(bounded, 0, item);
       // Update sortOrder based on new positions
       return arr.map((s, i) => ({ ...s, sortOrder: i }));

@@ -7,6 +7,7 @@ import type { DragType } from "@/components/cellar/drag-drop-types";
 
 interface DropZoneProps {
   index: number;
+  orientation?: "horizontal" | "vertical";
   onDropTemplate: (index: number, data: string) => void;
   onDropReorder: (fromId: string, toIndex: number) => void;
   className?: string;
@@ -16,6 +17,7 @@ const COMPATIBLE_TYPES: DragType[] = ["template", "section-id"];
 
 export function DropZone({
   index,
+  orientation = "horizontal",
   onDropTemplate,
   onDropReorder,
   className,
@@ -38,28 +40,43 @@ export function DropZone({
     isDragging &&
     dragPayload != null &&
     COMPATIBLE_TYPES.includes(dragPayload.type);
+  const isVertical = orientation === "vertical";
 
   return (
     <div
       ref={dropRef as React.RefObject<HTMLDivElement>}
+      data-drop-index={index}
+      data-orientation={orientation}
       className={cn(
-        "transition-all duration-200 rounded-lg self-stretch flex items-center justify-center",
-        isOver
-          ? "w-16 border-2 border-dashed border-primary bg-primary/10"
-          : isActiveDrag
-            ? "w-8 border border-dashed border-muted-foreground/40 bg-muted/20"
-            : "w-1",
+        "transition-all duration-200 rounded-lg flex items-center justify-center",
+        isVertical ? "w-full max-w-2xl" : "self-stretch",
+        isVertical
+          ? isOver
+            ? "h-14 border-2 border-dashed border-primary bg-primary/10"
+            : isActiveDrag
+              ? "h-9 border border-dashed border-muted-foreground/40 bg-muted/20"
+              : "h-1"
+          : isOver
+            ? "w-16 border-2 border-dashed border-primary bg-primary/10"
+            : isActiveDrag
+              ? "w-8 border border-dashed border-muted-foreground/40 bg-muted/20"
+              : "w-1",
         className
       )}
     >
       {isOver && (
-        <span className="text-xs font-medium text-primary whitespace-nowrap [writing-mode:vertical-lr] rotate-180">
+        <span
+          className={cn(
+            "text-xs font-medium text-primary whitespace-nowrap",
+            !isVertical && "[writing-mode:vertical-lr] rotate-180"
+          )}
+        >
           Drop here
         </span>
       )}
       {!isOver && isActiveDrag && (
         <span className="text-[10px] text-muted-foreground/60">
-          ＋
+          {isVertical ? "＋ Drop here" : "＋"}
         </span>
       )}
     </div>

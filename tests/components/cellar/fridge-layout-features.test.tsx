@@ -1,7 +1,10 @@
+import { useEffect } from "react";
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { ViewModeGrid } from "@/components/cellar/view-mode-grid";
 import { DepthSideView } from "@/components/cellar/depth-side-view";
+import { EditModeProvider, useEditMode } from "@/components/cellar/edit-mode-context";
+import { EditModeView } from "@/components/cellar/edit-mode-view";
 import { DragDropProvider } from "@/components/cellar/drag-drop-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { filterUnfiledWines } from "@/lib/cellar-utils";
@@ -249,5 +252,63 @@ describe("Fridge layout features (Issues #3, #4, #5, #6)", () => {
     const realUnfiled = makeWine({ id: "w-unfiled", cabinetId: null, row: null, col: null });
     const unfiled = filterUnfiledWines([bulkBottle, realUnfiled], [bulkCab]);
     expect(unfiled.map((w) => w.id)).toEqual(["w-unfiled"]);
+  });
+
+  it("renders vertical DropZones between stacked wine racks in vertical layout edit mode", () => {
+    const cab1 = makeCabinet({ id: "c1", name: "Upper Rack", rows: 1, cols: 3, sortOrder: 0 });
+    const cab2 = makeCabinet({ id: "c2", name: "Lower Rack", rows: 1, cols: 3, sortOrder: 1 });
+    const verticalWall = makeWall({ layoutMode: "vertical" });
+
+    function Harness() {
+      const { initDrafts, draftSections, draftLayoutMode, draftZones } = useEditMode();
+      useEffect(() => {
+        initDrafts([cab1, cab2], verticalWall);
+      }, [initDrafts]);
+      return (
+        <EditModeView
+          draftSections={draftSections}
+          draftLayoutMode={draftLayoutMode}
+          draftZones={draftZones}
+          selectedSectionId={null}
+          selectedWallId="w1"
+          displayWines={[]}
+          activeRowPopover={null}
+          onChangeLayoutMode={vi.fn()}
+          onChangeZones={vi.fn()}
+          onUpdateDraft={vi.fn()}
+          onDropTemplate={vi.fn()}
+          onDropReorder={vi.fn()}
+          onWineClick={vi.fn()}
+          onWineDrop={vi.fn()}
+          onRowStorageDrop={vi.fn()}
+          onRowCaseDrop={vi.fn()}
+          onRowClick={vi.fn()}
+          onBulkZoneClick={vi.fn()}
+          onCloseRowPopover={vi.fn()}
+          onRowTypeChange={vi.fn()}
+          onRowStorageUpdate={vi.fn()}
+          onRowConfigUpdate={vi.fn()}
+          onRowSizeChange={vi.fn()}
+        />
+      );
+    }
+
+    const { container } = render(
+      <TooltipProvider>
+        <DragDropProvider>
+          <EditModeProvider>
+            <Harness />
+          </EditModeProvider>
+        </DragDropProvider>
+      </TooltipProvider>
+    );
+
+    const verticalZones = container.querySelectorAll('[data-orientation="vertical"][data-drop-index]');
+    expect(verticalZones).toHaveLength(3);
+    expect(Array.from(verticalZones).map((el) => el.getAttribute("data-drop-index"))).toEqual([
+      "0",
+      "1",
+      "2",
+    ]);
   });
 });

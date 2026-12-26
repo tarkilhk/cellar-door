@@ -169,6 +169,28 @@ describe("EditModeContext buildChanges contract", () => {
     expect(result.current.hasPendingChanges(originals)).toBe(true);
   });
 
+  it("adjusts DropZone target index accurately when dragging a rack downward or upward", () => {
+    const originals = [
+      cabinet({ id: "cab-a", name: "A", sortOrder: 0 }),
+      cabinet({ id: "cab-b", name: "B", sortOrder: 1 }),
+      cabinet({ id: "cab-c", name: "C", sortOrder: 2 }),
+    ];
+    const { result } = renderEditMode();
+    act(() => result.current.initDrafts(originals));
+
+    // Drop A onto DropZone 2 (between B and C) -> [B, A, C]
+    act(() => result.current.reorderDraft("cab-a", 2));
+    expect(result.current.draftSections.map((d) => d.id)).toEqual(["cab-b", "cab-a", "cab-c"]);
+
+    // Drop B onto DropZone 3 (below C) -> [A, C, B]
+    act(() => result.current.reorderDraft("cab-b", 3));
+    expect(result.current.draftSections.map((d) => d.id)).toEqual(["cab-a", "cab-c", "cab-b"]);
+
+    // Drop B back onto DropZone 0 (above A) -> [B, A, C]
+    act(() => result.current.reorderDraft("cab-b", 0));
+    expect(result.current.draftSections.map((d) => d.id)).toEqual(["cab-b", "cab-a", "cab-c"]);
+  });
+
   it("skips drafts whose original cabinet no longer exists", () => {
     const originals = [cabinet({})];
     const { result } = renderEditMode();

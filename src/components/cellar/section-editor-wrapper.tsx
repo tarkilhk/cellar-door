@@ -41,13 +41,14 @@ export function SectionEditorWrapper({
   } = useEditMode();
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
+  const isSelected = selectedSectionId === sectionId;
+  const draft = draftSections.find((s) => s.id === sectionId);
+
   const { isDragging, dragHandleProps } = useTouchDrag({
     type: "section-id",
     data: sectionId,
+    ghostLabel: draft?.name,
   });
-
-  const isSelected = selectedSectionId === sectionId;
-  const draft = draftSections.find((s) => s.id === sectionId);
 
   if (!draft) return null;
 

@@ -330,17 +330,16 @@ export function EditModeView({
         className={cn(
           "relative overflow-visible pb-14",
           isVertical
-            ? "flex flex-col items-start gap-6"
+            ? "flex flex-col items-start gap-3"
             : "flex flex-wrap gap-y-6 items-stretch pr-4 sm:pr-16"
         )}
       >
-        {!isVertical && (
-          <DropZone
-            index={0}
-            onDropTemplate={onDropTemplate}
-            onDropReorder={onDropReorder}
-          />
-        )}
+        <DropZone
+          index={0}
+          orientation={isVertical ? "vertical" : "horizontal"}
+          onDropTemplate={onDropTemplate}
+          onDropReorder={onDropReorder}
+        />
         {draftSections.map((draft, idx) => {
           const tempCabinet = tempCabinets[idx];
           const cabinetWines = draft.isNew
@@ -395,13 +394,12 @@ export function EditModeView({
                   }
                 />
               </SectionEditorWrapper>
-              {!isVertical && (
-                <DropZone
-                  index={idx + 1}
-                  onDropTemplate={onDropTemplate}
-                  onDropReorder={onDropReorder}
-                />
-              )}
+              <DropZone
+                index={idx + 1}
+                orientation={isVertical ? "vertical" : "horizontal"}
+                onDropTemplate={onDropTemplate}
+                onDropReorder={onDropReorder}
+              />
             </Fragment>
           );
         })}
