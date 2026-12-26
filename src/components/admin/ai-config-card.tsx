@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   Card, CardContent, CardHeader, CardTitle, CardDescription,
 } from "@/components/ui/card";
@@ -14,6 +14,7 @@ import {
   Loader2, CheckCircle2, XCircle, Brain, Eye, EyeOff, RefreshCw, MessageSquare, Image as ImageIcon,
 } from "lucide-react";
 import type { AIConfigData, ProviderSlot } from "@/lib/ai/config";
+import { DEFAULT_GEMINI_MODEL, DEFAULT_OPENAI_OAUTH_MODEL } from "@/lib/ai/defaults";
 import type { OpenAIOAuthStatus } from "@/lib/ai/openai-oauth";
 import type { ModelInfo } from "@/server/actions/ai-config";
 import { OpenAIOAuthSection, type OpenAIOAuthHandlers } from "./openai-oauth-section";
@@ -22,13 +23,23 @@ import { cn } from "@/lib/utils";
 type TestableProvider = "gemini" | "deepseek" | "alibaba" | "minimax" | "openai-oauth" | "mock";
 type FetchableProvider = "gemini" | "deepseek" | "alibaba" | "minimax" | "openai-oauth";
 
+const PROVIDER_LABELS: Record<string, string> = {
+  "openai-oauth": "OpenAI (ChatGPT OAuth)",
+  gemini: "Gemini",
+  deepseek: "Deepseek",
+  alibaba: "Alibaba",
+  minimax: "MiniMax",
+  "": "None",
+};
+
 interface Props {
   config: AIConfigData;
   onSave: (updates: Partial<AIConfigData>) => Promise<{ error?: string; data?: AIConfigData }>;
   onTestConnection: (
     provider: TestableProvider,
     apiKey?: string,
-    baseUrl?: string
+    baseUrl?: string,
+    model?: string
   ) => Promise<{ error?: string; data?: { success: boolean; latency: number } }>;
   onFetchModels: (
     provider: FetchableProvider,
@@ -54,7 +65,7 @@ function ProviderSlotEditor({
   slot: ProviderSlot;
   onChange: (updated: ProviderSlot) => void;
   onFetchModels: (provider: FetchableProvider, apiKey?: string, baseUrl?: string) => Promise<{ error?: string; data?: ModelInfo[] }>;
-  onTest: (provider: TestableProvider, apiKey?: string, baseUrl?: string) => Promise<{ error?: string; data?: { success: boolean; latency: number } }>;
+  onTest: (provider: TestableProvider, apiKey?: string, baseUrl?: string, model?: string) => Promise<{ error?: string; data?: { success: boolean; latency: number } }>;
   openAIOAuth?: OpenAIOAuthStatus;
 }) {
   const [models, setModels] = useState<ModelInfo[]>([]);
@@ -63,41 +74,98 @@ function ProviderSlotEditor({
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [showKey, setShowKey] = useState(false);
-  const [modelInputMode, setModelInputMode] = useState<"select" | "text">(
-    slot.model && models.length > 0 && models.some((m) => m.id === slot.model) ? "select" : "text"
-  );
+  const [customModelMode, setCustomModelMode] = useState(false);
 
   const isGemini = slot.provider === "gemini";
   const isDeepseek = slot.provider === "deepseek";
   const isOpenAIOAuth = slot.provider === "openai-oauth";
   const hasProvider = slot.provider && slot.provider !== "mock";
   const oauthReady = !!(openAIOAuth?.connected && openAIOAuth?.planUsageEnabled);
+  const canAutoFetch =
+    (isOpenAIOAuth && oauthReady) ||
+    isGemini ||
+    (!!hasProvider && !isOpenAIOAuth && !!slot.apiKey.trim());
 
   const handleFetch = useCallback(async () => {
     if (!slot.provider || slot.provider === "mock") return;
-    setFetching(true); setFetchError(null); setTestResult(null);
+    setFetching(true);
+    setFetchError(null);
+    setTestResult(null);
     try {
-      const result = await onFetchModels(slot.provider as FetchableProvider, slot.apiKey || undefined, slot.baseUrl || undefined);
+      const result = await onFetchModels(
+        slot.provider as FetchableProvider,
+        slot.apiKey || undefined,
+        slot.baseUrl || undefined
+      );
       if (result.error) setFetchError(result.error);
       else if (result.data) {
         setModels(result.data);
-        setModelInputMode("select");
+        setCustomModelMode(false);
       }
-    } finally { setFetching(false); }
+    } finally {
+      setFetching(false);
+    }
   }, [slot.provider, slot.apiKey, slot.baseUrl, onFetchModels]);
+
+  const onFetchModelsRef = useRef(onFetchModels);
+  useEffect(() => {
+    onFetchModelsRef.current = onFetchModels;
+  }, [onFetchModels]);
+
+  // Automatically load available models whenever the selected provider is ready
+  // (e.g. on initial mount, when switching providers, or once OAuth connects).
+  useEffect(() => {
+    if (!canAutoFetch || !slot.provider || slot.provider === "mock") return;
+    let cancelled = false;
+    const delayMs = !isOpenAIOAuth && !isGemini ? 350 : 0;
+    const timer = setTimeout(() => {
+      void (async () => {
+        setFetching(true);
+        setFetchError(null);
+        try {
+          const result = await onFetchModelsRef.current(
+            slot.provider as FetchableProvider,
+            slot.apiKey || undefined,
+            slot.baseUrl || undefined
+          );
+          if (cancelled) return;
+          if (result.error) {
+            setModels([]);
+            setFetchError(result.error);
+          } else if (result.data) {
+            setModels(result.data);
+          }
+        } finally {
+          if (!cancelled) setFetching(false);
+        }
+      })();
+    }, delayMs);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [canAutoFetch, isOpenAIOAuth, isGemini, slot.provider, slot.apiKey, slot.baseUrl]);
 
   const handleTest = useCallback(async () => {
     if (!slot.provider || slot.provider === "mock") return;
     setTesting(true); setTestResult(null);
     try {
-      const result = await onTest(slot.provider as TestableProvider, slot.apiKey || undefined, slot.baseUrl || undefined);
+      const result = await onTest(
+        slot.provider as TestableProvider,
+        slot.apiKey || undefined,
+        slot.baseUrl || undefined,
+        slot.model || undefined
+      );
       if (result.error) setTestResult({ ok: false, message: result.error });
       else if (result.data?.success) setTestResult({ ok: true, message: `OK (${result.data.latency}ms)` });
     } finally { setTesting(false); }
-  }, [slot.provider, slot.apiKey, slot.baseUrl, onTest]);
+  }, [slot.provider, slot.apiKey, slot.baseUrl, slot.model, onTest]);
 
-  // Reset models cache when provider changes
-  useEffect(() => { setModels([]); setFetchError(null); setTestResult(null); }, [slot.provider, slot.apiKey]);
+  const selectedModelUnknown =
+    !customModelMode &&
+    models.length > 0 &&
+    !!slot.model &&
+    !models.some((m) => m.id === slot.model);
 
   return (
     <div className="space-y-3 rounded-lg border p-4 bg-card">
@@ -129,9 +197,20 @@ function ProviderSlotEditor({
         {/* Provider select */}
         <div className="space-y-1">
           <Label className="text-xs">Provider</Label>
-          <Select value={slot.provider} onValueChange={(v) => onChange({ ...slot, provider: v as ProviderSlot["provider"], model: "" })}>
+          <Select
+            value={slot.provider}
+            onValueChange={(v) => {
+              setModels([]);
+              setFetchError(null);
+              setTestResult(null);
+              setCustomModelMode(false);
+              onChange({ ...slot, provider: v as ProviderSlot["provider"], model: "" });
+            }}
+          >
             <SelectTrigger className="h-8 text-xs">
-              <SelectValue placeholder="Select..." />
+              <SelectValue placeholder="Select...">
+                {(value: string | null) => (value ? (PROVIDER_LABELS[value] ?? value) : "Select...")}
+              </SelectValue>
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="openai-oauth">OpenAI (ChatGPT OAuth)</SelectItem>
@@ -190,15 +269,33 @@ function ProviderSlotEditor({
       {/* Model selector */}
       {hasProvider && (
         <div className="space-y-1">
-          <Label className="text-xs">Model</Label>
-          {modelInputMode === "select" && models.length > 0 ? (
+          <div className="flex items-center justify-between">
+            <Label className="text-xs">Model</Label>
+            {fetching && (
+              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                <Loader2 className="h-3 w-3 animate-spin" />
+                Loading models...
+              </span>
+            )}
+          </div>
+          {!customModelMode && models.length > 0 ? (
             <div className="flex gap-1">
-              <Select value={slot.model} onValueChange={(v) => {
-                if (v === "__text__") setModelInputMode("text");
-                else onChange({ ...slot, model: v ?? "" });
-              }}>
+              <Select
+                value={slot.model}
+                onValueChange={(v) => {
+                  setTestResult(null);
+                  if (v === "__text__") setCustomModelMode(true);
+                  else onChange({ ...slot, model: v ?? "" });
+                }}
+              >
                 <SelectTrigger className="h-8 text-xs flex-1">
-                  <SelectValue placeholder="Select model..." />
+                  <SelectValue placeholder="Select model...">
+                    {(value: string | null) => {
+                      if (!value) return "Select model...";
+                      const match = models.find((m) => m.id === value);
+                      return match ? match.displayName : value;
+                    }}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectContent className="max-h-60">
                   {models.map((m) => (
@@ -210,22 +307,46 @@ function ProviderSlotEditor({
                       </span>
                     </SelectItem>
                   ))}
-                  <SelectItem value="__text__" className="text-xs text-muted-foreground border-t mt-1 pt-1">Type custom...</SelectItem>
+                  <SelectItem value="__text__" className="text-xs text-muted-foreground border-t mt-1 pt-1">
+                    Type custom...
+                  </SelectItem>
                 </SelectContent>
               </Select>
             </div>
           ) : (
-            <Input value={slot.model} onChange={(e) => onChange({ ...slot, model: e.target.value })}
-                          placeholder="Enter model name"
+            <Input
+              value={slot.model}
+              onChange={(e) => {
+                setTestResult(null);
+                onChange({ ...slot, model: e.target.value });
+              }}
+              placeholder={
+                fetching
+                  ? "Loading available models..."
+                  : isGemini
+                    ? `Default: ${DEFAULT_GEMINI_MODEL}`
+                    : isOpenAIOAuth
+                      ? `Default: ${DEFAULT_OPENAI_OAUTH_MODEL}`
+                      : "Enter model name"
+              }
               className="h-8 text-xs"
             />
           )}
-          {modelInputMode === "select" && models.length > 0 && (
-            <button type="button" onClick={() => setModelInputMode("text")}
-              className="text-xs text-muted-foreground hover:text-foreground"
-            >Type custom model name</button>
+          {selectedModelUnknown && (
+            <p className="text-[11px] text-amber-600 dark:text-amber-400">
+              &ldquo;{slot.model}&rdquo; is not in this provider&apos;s available models — pick a model from the list above.
+            </p>
           )}
-          {modelInputMode === "select" && models.some((m) => m.isReasoning) && (
+          {customModelMode && models.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setCustomModelMode(false)}
+              className="text-xs text-primary hover:underline"
+            >
+              Choose from available models ({models.length})
+            </button>
+          )}
+          {!customModelMode && models.length > 0 && models.some((m) => m.isReasoning) && (
             <p className="text-[10px] text-amber-600/90">
               Avoid &ldquo;reasoning&rdquo;/&ldquo;thinking&rdquo; models — they return empty text and break chat &amp; scanning.
             </p>

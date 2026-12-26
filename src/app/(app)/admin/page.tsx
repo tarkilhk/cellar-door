@@ -621,11 +621,11 @@ export default function AdminPage() {
             if (result.data) setAiConfig(result.data);
             return result;
           }}
-          onTestConnection={async (provider, apiKey, baseUrl) => {
+          onTestConnection={async (provider, apiKey, baseUrl, model) => {
             const token = await getIdToken();
             if (!token && !isSingleUserMode()) return { error: "Not authenticated" };
             const adminToken = token ?? "";
-            return testProviderConnection(adminToken, provider, apiKey, baseUrl);
+            return testProviderConnection(adminToken, provider, apiKey, baseUrl, model);
           }}
           onFetchModels={async (provider, apiKey, baseUrl) => {
             const token = await getIdToken();

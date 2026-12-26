@@ -3,7 +3,9 @@
 import { requireAdmin } from "@/server/auth-guard";
 import { getAIConfig, setAIConfig } from "@/lib/ai/config";
 import type { AIConfigData, ProviderSlot } from "@/lib/ai/config";
+import { resetAIProvider } from "@/lib/ai";
 import { openAIDefaultBaseUrl } from "@/lib/ai/deepseek";
+import { OpenAIOAuthProvider } from "@/lib/ai/openai-oauth-provider";
 import {
   getOpenAIOAuthStatus,
   startOpenAIOAuth,
@@ -183,6 +185,7 @@ export async function updateAdminAIConfig(
     if (keyError) return { error: keyError };
 
     const config = await setAIConfig({ ...updates, updatedBy: admin.uid });
+    resetAIProvider();
     return { data: maskConfig(config) };
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Failed to update AI config" };
@@ -312,7 +315,12 @@ export async function fetchAvailableModels(
       if (!res.ok) return { error: `Gemini API returned status ${res.status}` };
       const json = await res.json();
       const models: ModelInfo[] = (json.models || [])
-        .filter((m: { name: string }) => m.name.startsWith("models/gemini-"))
+        .filter(
+          (m: { name: string; supportedGenerationMethods?: string[] }) =>
+            m.name.startsWith("models/gemini-") &&
+            (!m.supportedGenerationMethods ||
+              m.supportedGenerationMethods.includes("generateContent"))
+        )
         .map((m: { name: string; displayName: string; supportedGenerationMethods?: string[] }) => ({
           id: m.name.replace("models/", ""),
           displayName: m.displayName || m.name.replace("models/", ""),
@@ -331,13 +339,17 @@ export async function fetchAvailableModels(
 // ─── Connection Test ────────────────────────────────────────
 
 /**
- * Test a provider's API connection by listing models.
+ * Test a provider's API connection. When `model` is specified, tests that exact
+ * model (running a minimal inference request for OpenAI OAuth and OpenAI-compat
+ * providers, or checking the model endpoint for Gemini) so invalid model names
+ * fail immediately instead of falsely reporting OK.
  */
 export async function testProviderConnection(
   idToken: string,
   provider: "gemini" | OpenAICompatProvider | "openai-oauth" | "mock",
   apiKey?: string,
-  baseUrl?: string
+  baseUrl?: string,
+  model?: string
 ): Promise<{ error?: string; data?: { success: boolean; latency: number } }> {
   try {
     const admin = await requireAdmin(idToken);
@@ -345,8 +357,17 @@ export async function testProviderConnection(
 
     if (provider === "mock") return { data: { success: true, latency: 0 } };
 
+    const trimmedModel = model?.trim() || "";
+
     if (provider === "openai-oauth") {
       const start = Date.now();
+      if (trimmedModel) {
+        // Run a tiny live Responses API request so both the model slug AND
+        // ChatGPT plan usage inference admission are verified end-to-end.
+        const client = new OpenAIOAuthProvider(trimmedModel);
+        await client.chat("Reply with OK.", [{ role: "user", content: "Ping" }]);
+        return { data: { success: true, latency: Date.now() - start } };
+      }
       const attempt = async (forceRefresh: boolean) => {
         const token = await getValidOpenAIAccessToken({ forceRefresh });
         return fetch(`${OPENAI_RESOURCE}/models`, {
@@ -373,12 +394,27 @@ export async function testProviderConnection(
 
     if (isOpenAICompat(provider)) {
       if (!apiKey) return { error: "API key is not configured" };
-      const url = normalizeBaseUrl(baseUrl, provider) + "/v1/models";
+      const root = normalizeBaseUrl(baseUrl, provider);
       const start = Date.now();
-      const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${apiKey}` },
-        signal: AbortSignal.timeout(10000),
-      });
+      const res = trimmedModel
+        ? await fetch(`${root}/v1/chat/completions`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${apiKey}`,
+            },
+            body: JSON.stringify({
+              model: trimmedModel,
+              messages: [{ role: "user", content: "Reply with OK" }],
+              max_tokens: 8,
+              ...(provider === "minimax" ? { reasoning_effort: "low" } : {}),
+            }),
+            signal: AbortSignal.timeout(15_000),
+          })
+        : await fetch(`${root}/v1/models`, {
+            headers: { Authorization: `Bearer ${apiKey}` },
+            signal: AbortSignal.timeout(10_000),
+          });
       const latency = Date.now() - start;
       if (!res.ok) {
         const body = await res.text().catch(() => "no body");
@@ -390,10 +426,11 @@ export async function testProviderConnection(
       const key = apiKey || process.env.GEMINI_API_KEY;
       if (!key) return { error: "Gemini API key is not configured" };
       const start = Date.now();
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models?key=${key}`,
-        { signal: AbortSignal.timeout(10000) }
-      );
+      const geminiModel = trimmedModel.replace(/^models\//, "");
+      const url = geminiModel
+        ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}?key=${key}`
+        : `https://generativelanguage.googleapis.com/v1beta/models?key=${key}`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
       const latency = Date.now() - start;
       if (!res.ok) {
         const body = await res.text().catch(() => "no body");

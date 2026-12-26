@@ -68,6 +68,20 @@ describe("testProviderConnection — masked-key resolution", () => {
     const result = await testProviderConnection("token", "deepseek", "sk-abc•def");
     expect(result.error).toMatch(/invalid characters/);
   });
+
+  it("validates the entered model when model is passed (rejects bogus model names)", async () => {
+    const fetchSpy = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 404,
+      text: async () => JSON.stringify({ error: { message: "The model `sovgbhl-6.1` does not exist" } }),
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    const { testProviderConnection } = await import("@/server/actions/ai-config");
+    const result = await testProviderConnection("token", "deepseek", PLACEHOLDER, undefined, "sovgbhl-6.1");
+    expect(result.error).toMatch(/404/);
+    expect(result.error).toMatch(/sovgbhl-6\.1/);
+    expect(fetchSpy.mock.calls[0][0]).toContain("/v1/chat/completions");
+  });
 });
 
 describe("fetchAvailableModels — masked-key resolution", () => {
