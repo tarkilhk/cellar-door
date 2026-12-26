@@ -169,7 +169,12 @@ async function wrapAI<T>(
     if (raw.includes("401") || raw.includes("API_KEY_INVALID") || raw.includes("API key not valid")) {
       msg = "AI provider authentication failed (401). Check your API key is valid.";
     } else if (raw.includes("RESOURCE_EXHAUSTED") || raw.includes("quota") || raw.includes("429")) {
-      msg = "AI service is busy or rate-limited. Please wait a moment and try again.";
+      if (raw.includes("aistudio.google.com") && raw.includes("check your plan and billing")) {
+        msg =
+          "Gemini API quota exceeded — check your Google AI Studio plan & billing (Google Search grounding requires a billed tier).";
+      } else {
+        msg = "AI service is busy or rate-limited. Please wait a moment and try again.";
+      }
     } else if (raw.includes("not_a_wine_label")) {
       msg = "not_a_wine_label";
     } else if (raw.includes("not_a_wine_list")) {

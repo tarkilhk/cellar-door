@@ -514,4 +514,24 @@ describe("aiFetchWineImage — provider availability & cache safety", () => {
     expect(fetchWineImageSpy).not.toHaveBeenCalled();
     expect(saveWineMetadataImageSpy).not.toHaveBeenCalled();
   });
+
+  it("surfaces a clear Gemini quota/billing error instead of generic busy message when Google returns plan/billing 429", async () => {
+    getAuthenticatedUserIdSpy.mockResolvedValue("u1");
+    isAIAvailableSpy.mockResolvedValue(true);
+    fetchWineImageSpy.mockRejectedValueOnce(
+      new Error(
+        '{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits.","status":"RESOURCE_EXHAUSTED"}}'
+      )
+    );
+    const { aiFetchWineImage } = await import("@/server/actions/ai");
+
+    const result = await aiFetchWineImage(SAMPLE_WINE);
+
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error).toMatch(/Gemini API quota exceeded/i);
+      expect(result.error).toMatch(/billing/i);
+    }
+    expect(refundOnFailureSpy).toHaveBeenCalledTimes(1);
+  });
 });

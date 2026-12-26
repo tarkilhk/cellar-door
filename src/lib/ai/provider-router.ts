@@ -68,7 +68,14 @@ async function tryWithFailover<T>(
         console.warn(
           `[ai-router] ${primaryLabel} failed, falling back to ${failoverLabel}: ${redactSecrets(msg)}`
         );
-        try { return await fn(failover); } catch { /* both failed */ }
+        try {
+          return await fn(failover);
+        } catch (failoverErr) {
+          const failoverMsg = failoverErr instanceof Error ? failoverErr.message : String(failoverErr);
+          console.warn(
+            `[ai-router] ${failoverLabel} failover also failed: ${redactSecrets(failoverMsg)}`
+          );
+        }
       }
       throw err; // re-throw original if no failover or failover also failed
     }
@@ -87,6 +94,12 @@ function isVisionCapableSlot(slot: ProviderSlot): boolean {
     slot.provider === "minimax" ||
     slot.provider === "openai-oauth"
   );
+}
+
+/** Whether a provider slot supports label-image web search (`fetchWineImage`).
+ *  Gemini uses Google Search grounding; OpenAI OAuth uses Responses web_search. */
+function isImageSearchCapableSlot(slot: ProviderSlot): boolean {
+  return slot.provider === "gemini" || slot.provider === "openai-oauth";
 }
 
 /** Wrap a text-only provider's vision methods to throw a clear error */
@@ -110,10 +123,11 @@ export class ProviderRouter implements AIProvider {
   private textFailoverLabel: string;
   private visionPrimaryLabel: string;
   private visionFailoverLabel: string;
-  /** Gemini instance for label-image search — the one operation that is
-   *  Gemini-specific (Google Search grounding), NOT generic vision. Resolved
-   *  from the first Gemini slot in any position, else the env key. */
-  private imageSearch: AIProvider | null;
+  /** Ordered list of search-capable providers (`openai-oauth` web_search and
+   *  `gemini` Google Search grounding), respecting configured slot priority:
+   *  vision primary → vision failover → text primary → text failover, with
+   *  `process.env.GEMINI_API_KEY` appended last only when no Gemini slot is configured. */
+  private imageSearchProviders: Array<[AIProvider, string]>;
 
   constructor(config: AIConfigData, options?: { hasOpenAIOAuth?: boolean }) {
     const hasOpenAIOAuth = options?.hasOpenAIOAuth ?? true;
@@ -127,20 +141,32 @@ export class ProviderRouter implements AIProvider {
     this.visionPrimaryLabel = config.vision.provider || "vision-primary";
     this.visionFailoverLabel = config.visionFailover.provider || "vision-failover";
 
-    const allSlots = [config.vision, config.visionFailover, config.text, config.textFailover];
-    const geminiSlot = allSlots.find(
-      (s) => s.provider === "gemini" && (s.apiKey || process.env.GEMINI_API_KEY)
-    );
-    const openAIOAuthSlot = hasOpenAIOAuth
-      ? allSlots.find((s) => s.provider === "openai-oauth")
-      : undefined;
-    this.imageSearch = geminiSlot
-      ? buildProvider(geminiSlot, hasOpenAIOAuth)
-      : process.env.GEMINI_API_KEY
-        ? new GeminiProvider(process.env.GEMINI_API_KEY)
-        : openAIOAuthSlot
-          ? buildProvider(openAIOAuthSlot, hasOpenAIOAuth)
-          : null;
+    const orderedSlots: Array<[ProviderSlot, string]> = [
+      [config.vision, this.visionPrimaryLabel],
+      [config.visionFailover, this.visionFailoverLabel],
+      [config.text, this.textPrimaryLabel],
+      [config.textFailover, this.textFailoverLabel],
+    ];
+    this.imageSearchProviders = [];
+    const seenImageSearchKeys = new Set<string>();
+    const addImageSearchProvider = (key: string, provider: AIProvider | null, label: string) => {
+      if (!provider || seenImageSearchKeys.has(key)) return;
+      seenImageSearchKeys.add(key);
+      this.imageSearchProviders.push([provider, label]);
+    };
+
+    for (const [slot, label] of orderedSlots) {
+      if (!isImageSearchCapableSlot(slot)) continue;
+      const effectiveKey =
+        slot.provider === "gemini" ? (slot.apiKey || process.env.GEMINI_API_KEY || "") : "";
+      const dedupKey = `${slot.provider}|${effectiveKey}|${slot.model.trim()}`;
+      addImageSearchProvider(dedupKey, buildProvider(slot, hasOpenAIOAuth), label);
+    }
+
+    if (process.env.GEMINI_API_KEY && !orderedSlots.some(([s]) => s.provider === "gemini")) {
+      const envKey = process.env.GEMINI_API_KEY;
+      addImageSearchProvider(`gemini|${envKey}|`, new GeminiProvider(envKey), "gemini-env");
+    }
 
     // If no vision provider is configured, fall back to the text provider for
     // vision — but only use it directly when it's actually vision-capable
@@ -267,10 +293,33 @@ export class ProviderRouter implements AIProvider {
 
   // ─── Vision operations → visionProvider ──────────────────
   scanLabel(imageBase64: string, mimeType: string): Promise<WineIdentification> { return this.visionProvider().scanLabel(imageBase64, mimeType); }
-  fetchWineImage(wine: WineDataInput): Promise<AiWineImageResult> {
-    // Prefer a search-capable provider (Gemini Google Search grounding or
-    // OpenAI OAuth web_search); fall back to the vision chain as last resort.
-    if (this.imageSearch) return this.imageSearch.fetchWineImage(wine);
+  async fetchWineImage(wine: WineDataInput): Promise<AiWineImageResult> {
+    // Try search-capable providers in configured slot priority order
+    // (vision primary → vision failover → text primary → text failover → env Gemini),
+    // failing over on errors just like text/vision operations.
+    if (this.imageSearchProviders.length > 0) {
+      let firstError: unknown;
+      for (let i = 0; i < this.imageSearchProviders.length; i++) {
+        const [provider, label] = this.imageSearchProviders[i];
+        try {
+          return await provider.fetchWineImage(wine);
+        } catch (err) {
+          if (i === 0) firstError = err;
+          const msg = err instanceof Error ? err.message : String(err);
+          if (i < this.imageSearchProviders.length - 1) {
+            const nextLabel = this.imageSearchProviders[i + 1][1];
+            console.warn(
+              `[ai-router] ${label} image search failed, falling back to ${nextLabel}: ${redactSecrets(msg)}`
+            );
+          } else if (i > 0) {
+            console.warn(
+              `[ai-router] ${label} image search failover also failed: ${redactSecrets(msg)}`
+            );
+          }
+        }
+      }
+      throw firstError;
+    }
     return this.visionProvider().fetchWineImage(wine);
   }
   extractWineList(imageBase64: string, mimeType: string): Promise<WineListExtractionResult> { return this.visionProvider().extractWineList(imageBase64, mimeType); }
