@@ -33,11 +33,24 @@ export function collectLocations(walls: Wall[]): string[] {
   return Array.from(locs).sort();
 }
 
-/** Filter wines that are unfiled (no cabinet or no position) */
-export function filterUnfiledWines(wines: Wine[]): Wine[] {
-  return wines.filter(
-    (w) => w.cabinetId === null || w.row === null || w.col === null
-  );
+/** Filter wines that are unfiled (no cabinet or no position). Bulk-bin rows
+ *  store wines by (cabinetId, row) without numbered slot columns (Issue #13). */
+export function filterUnfiledWines(wines: Wine[], cabinets?: Cabinet[]): Wine[] {
+  const bulkRows = new Set<string>();
+  if (cabinets) {
+    for (const c of cabinets) {
+      for (const sr of c.storageRows ?? []) {
+        bulkRows.add(`${c.id}:${sr.row}`);
+      }
+    }
+  }
+  return wines.filter((w) => {
+    if (w.cabinetId === null || w.row === null) return true;
+    if (w.col === null) {
+      return !bulkRows.has(`${w.cabinetId}:${w.row}`);
+    }
+    return false;
+  });
 }
 
 /** Determine if a wine is stored in box or bulk */

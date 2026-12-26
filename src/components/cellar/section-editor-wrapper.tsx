@@ -207,7 +207,7 @@ export function SectionEditorWrapper({
           </span>
           <button
             type="button"
-            className="h-9 w-9 rounded-full flex items-center justify-center bg-primary text-primary-foreground shadow-[0_0_10px_2px] shadow-primary/50 hover:scale-105 active:scale-95 transition-all duration-150 disabled:opacity-30 text-sm font-bold"
+            className="h-9 w-9 rounded-full flex items-center justify-center bg-muted text-foreground border border-border shadow-sm hover:bg-muted/80 hover:scale-105 active:scale-95 transition-all duration-150 disabled:opacity-30 text-sm font-bold"
             onClick={(e) => {
               e.stopPropagation();
               adjustSize("col", -1);
@@ -227,7 +227,7 @@ export function SectionEditorWrapper({
             <span className="text-[10px] text-muted-foreground mr-0.5">Rows</span>
             <button
               type="button"
-              className="h-8 w-8 rounded-full flex items-center justify-center bg-primary text-primary-foreground shadow-sm hover:scale-105 active:scale-95 transition-all disabled:opacity-30 text-sm font-bold"
+              className="h-8 w-8 rounded-full flex items-center justify-center bg-muted text-foreground border border-border shadow-sm hover:bg-muted/80 hover:scale-105 active:scale-95 transition-all disabled:opacity-30 text-sm font-bold"
               onClick={(e) => {
                 e.stopPropagation();
                 adjustSize("row", -1);
@@ -257,7 +257,7 @@ export function SectionEditorWrapper({
             <span className="text-[10px] text-muted-foreground mr-0.5">Cols</span>
             <button
               type="button"
-              className="h-8 w-8 rounded-full flex items-center justify-center bg-primary text-primary-foreground shadow-sm disabled:opacity-30"
+              className="h-8 w-8 rounded-full flex items-center justify-center bg-muted text-foreground border border-border shadow-sm hover:bg-muted/80 disabled:opacity-30"
               onClick={(e) => {
                 e.stopPropagation();
                 adjustSize("col", -1);

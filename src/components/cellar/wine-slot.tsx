@@ -240,6 +240,7 @@ function FilledSlotContent({
   effectiveOrientation,
   isOrientationOverride,
   slotAriaLabel,
+  dimmed,
   isDragging,
   dragHandleProps,
   longPressHandlers,
@@ -256,6 +257,7 @@ function FilledSlotContent({
   effectiveOrientation?: BottleOrientation | null;
   isOrientationOverride?: boolean;
   slotAriaLabel?: string;
+  dimmed?: boolean;
   isDragging: boolean;
   dragHandleProps: ReturnType<typeof useTouchDrag>["dragHandleProps"];
   longPressHandlers: ReturnType<typeof useLongPress>;
@@ -278,11 +280,13 @@ function FilledSlotContent({
       tabIndex={0}
       aria-label={slotAriaLabel}
       data-orientation={effectiveOrientation ?? undefined}
+      data-dimmed={dimmed ? "true" : undefined}
       className={cn(
         size,
         "shrink-0 rounded-full cursor-pointer flex items-center justify-center text-[10px] font-bold transition-all select-none relative z-[1]",
         !editable && "hover:scale-[1.15] hover:z-10",
         isDragging && "opacity-30 scale-90",
+        dimmed && !isDragging && "opacity-25 saturate-50",
         highlighted && "scale-[1.2] z-20 animate-pulse",
         compact
           ? "before:content-[''] before:absolute before:rounded-full before:-inset-2"
@@ -429,6 +433,7 @@ export function WineSlot({
   effectiveOrientation,
   isOrientationOverride,
   slotAriaLabel,
+  dimmed,
 }: WineSlotProps) {
   const size = compact ? "h-7 w-7" : "h-10 w-10";
 
@@ -492,6 +497,7 @@ export function WineSlot({
       effectiveOrientation={effectiveOrientation}
       isOrientationOverride={isOrientationOverride}
       slotAriaLabel={slotAriaLabel}
+      dimmed={dimmed}
       isDragging={isDragging}
       dragHandleProps={dragHandleProps}
       longPressHandlers={longPressHandlers}

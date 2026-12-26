@@ -9,23 +9,13 @@ import { prisma } from "@/lib/db";
 import {
   deleteSectionLayout,
   inspectLayout,
+  parseExpectedRevisionInput,
   updateSectionLayout,
   type SectionUpdatePayload,
 } from "@/server/layout-api";
 
 export async function OPTIONS() {
   return new Response(null, { status: 204, headers: corsHeaders });
-}
-
-function parseExpectedRevision(
-  request: NextRequest,
-  body?: Record<string, unknown>
-): number | undefined {
-  if (typeof body?.expectedRevision === "number") return body.expectedRevision;
-  const ifMatch = request.headers.get("If-Match");
-  if (!ifMatch) return undefined;
-  const parsed = parseInt(ifMatch.replace(/[^0-9]/g, ""), 10);
-  return Number.isNaN(parsed) ? undefined : parsed;
 }
 
 export async function GET(
@@ -67,7 +57,12 @@ export async function PATCH(
 
   const { searchParams } = new URL(request.url);
   const dryRun = body.dryRun === true || searchParams.get("dryRun") === "true";
-  const expectedRevision = parseExpectedRevision(request, body);
+  const parsedRev = parseExpectedRevisionInput(
+    request.headers.get("If-Match"),
+    body.expectedRevision
+  );
+  if (!parsedRev.ok) return apiError(parsedRev.error, 400);
+  const expectedRevision = parsedRev.revision;
 
   const result = await updateSectionLayout(
     authResult.user.id,
@@ -100,7 +95,9 @@ export async function DELETE(
 
   const { searchParams } = new URL(request.url);
   const dryRun = searchParams.get("dryRun") === "true";
-  const expectedRevision = parseExpectedRevision(request);
+  const parsedRev = parseExpectedRevisionInput(request.headers.get("If-Match"));
+  if (!parsedRev.ok) return apiError(parsedRev.error, 400);
+  const expectedRevision = parsedRev.revision;
 
   const result = await deleteSectionLayout(authResult.user.id, id, {
     dryRun,

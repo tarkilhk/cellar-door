@@ -370,7 +370,10 @@ export function useCellar() {
     return wines.filter((w) => w.type === selectedType);
   }, [wines, selectedType]);
 
-  const unfiledWines = useMemo(() => filterUnfiledWines(wines), [wines]);
+  const unfiledWines = useMemo(
+    () => filterUnfiledWines(wines, cabinets),
+    [wines, cabinets]
+  );
 
   const allTags = useMemo(() => collectAllTags(wines), [wines]);
 
@@ -396,6 +399,7 @@ export function useCellar() {
     cabinetId: string;
     row: number;
     col: number;
+    depth?: number;
   } | null>(null);
 
   // Dialog transition: detail -> consume
@@ -515,6 +519,7 @@ export function useCellar() {
             cabinetId: pendingSlot.cabinetId,
             row: pendingSlot.row,
             col: pendingSlot.col,
+            depth: pendingSlot.depth ?? 0,
           }
         : data;
       const newWine = await addWineAndPrepend(wineData, { userId, setWines });
@@ -529,13 +534,25 @@ export function useCellar() {
   );
 
   const handlePlaceWine = useCallback(
-    async (wineId: string, cabinetId: string, row?: number, col?: number) => {
+    async (
+      wineId: string,
+      cabinetId: string,
+      row?: number,
+      col?: number,
+      depth?: number
+    ) => {
       // One round trip, then patch the row in place — the same sync path a
       // drag-move uses. Refetching the whole cellar here cost a second server
       // action plus a full-list transfer and re-render to place one bottle.
       const updated = await editWineAndSync(
         wineId,
-        { cabinetId, row: row ?? null, col: col ?? null, orientation: null },
+        {
+          cabinetId,
+          row: row ?? null,
+          col: col ?? null,
+          ...(depth !== undefined ? { depth } : {}),
+          orientation: null,
+        },
         { userId, setWines }
       );
       // Flash where the unfiled bottle just landed.
@@ -656,6 +673,7 @@ export function useCellar() {
     currentOrientation: BottleOrientation;
     expectedOrientation: BottleOrientation;
   } | null>(null);
+  const orientationMoveResolverRef = useRef<((confirmed: boolean) => void) | null>(null);
 
   const commitWineMove = useCallback(
     async (
@@ -688,8 +706,8 @@ export function useCellar() {
       targetCabinetId: string,
       targetRow: number,
       targetCol: number
-    ) => {
-      if (targetCabinetId.startsWith("__new_")) return;
+    ): Promise<boolean> => {
+      if (targetCabinetId.startsWith("__new_")) return false;
       const wine = wines.find((w) => w.id === wineId);
       const targetCabinet = cabinets.find((c) => c.id === targetCabinetId);
       const sourceCabinet = wine?.cabinetId
@@ -703,35 +721,54 @@ export function useCellar() {
         : null;
 
       if (wine && expected && current && current !== expected) {
-        setPendingOrientationMove({
-          wine,
-          targetCabinetId,
-          targetRow,
-          targetCol,
-          currentOrientation: current,
-          expectedOrientation: expected,
+        orientationMoveResolverRef.current?.(false);
+        return new Promise<boolean>((resolve) => {
+          orientationMoveResolverRef.current = resolve;
+          setPendingOrientationMove({
+            wine,
+            targetCabinetId,
+            targetRow,
+            targetCol,
+            currentOrientation: current,
+            expectedOrientation: expected,
+          });
         });
-        return;
       }
 
       // Reset stale orientation override when moving to a non-interleaved row or matching pattern
       await commitWineMove(wineId, targetCabinetId, targetRow, targetCol, null);
+      return true;
     },
     [wines, cabinets, commitWineMove]
   );
+
+  const cancelOrientationMove = useCallback(() => {
+    setPendingOrientationMove(null);
+    const resolve = orientationMoveResolverRef.current;
+    orientationMoveResolverRef.current = null;
+    resolve?.(false);
+  }, []);
 
   const confirmOrientationMove = useCallback(
     async (chosenOrientation: BottleOrientation | null) => {
       if (!pendingOrientationMove) return;
       const move = pendingOrientationMove;
+      const resolve = orientationMoveResolverRef.current;
+      orientationMoveResolverRef.current = null;
       setPendingOrientationMove(null);
-      await commitWineMove(
-        move.wine.id,
-        move.targetCabinetId,
-        move.targetRow,
-        move.targetCol,
-        chosenOrientation
-      );
+      try {
+        await commitWineMove(
+          move.wine.id,
+          move.targetCabinetId,
+          move.targetRow,
+          move.targetCol,
+          chosenOrientation
+        );
+        resolve?.(true);
+      } catch (err) {
+        resolve?.(false);
+        throw err;
+      }
     },
     [pendingOrientationMove, commitWineMove]
   );
@@ -904,36 +941,23 @@ export function useCellar() {
       }
 
       const changes = buildChanges(wallCabinets, selectedWallId);
-      // Unfile wines that fall outside shrunk rack dimensions (including per-row overrides)
-      for (const draft of draftSections) {
-        const storageRowIndices = new Set(
-          draft.storageRows.map((sr) => sr.row)
-        );
-        const outOfBounds = wines.filter((w) => {
-          if (w.cabinetId !== draft.id) return false;
-          if (w.row === null || w.col === null) return false;
-          if (storageRowIndices.has(w.row)) return false;
-          if (w.row >= draft.rows) return true;
-          const rowCols = getRowCols({ cols: draft.cols, rowConfigs: draft.rowConfigs }, w.row);
-          const rowDepth = getRowDepth({ depth: draft.depth, rowConfigs: draft.rowConfigs }, w.row);
-          return w.col >= rowCols || (w.depth ?? 0) >= rowDepth;
-        });
-        for (const w of outOfBounds) {
-          await editWine(
-            w.id,
-            { cabinetId: null, row: null, col: null },
-            userId
-          );
-        }
-      }
+      // Apply section edits first (server checks expectedRevision and atomically
+      // unassigns any wines outside shrunk bounds inside its transaction so a
+      // revision conflict never unfiles bottles — Issue #15).
       await handleSectionChanges(changes);
       if (wallChanged) {
         const freshWalls = await fetchWalls(userId);
         setWalls(freshWalls);
       }
+      setEditMode(false);
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Failed to save layout changes. Reload and try again."
+      );
     } finally {
       setSaving(false);
-      setEditMode(false);
     }
   }, [
     selectedWallId,
@@ -941,8 +965,6 @@ export function useCellar() {
     draftLayoutMode,
     draftZones,
     wallCabinets,
-    draftSections,
-    wines,
     userId,
     buildChanges,
     handleSectionChanges,
@@ -1280,6 +1302,7 @@ export function useCellar() {
 
       pendingOrientationMove,
       setPendingOrientationMove,
+      cancelOrientationMove,
       confirmOrientationMove,
       orientationPhrase,
     },

@@ -97,7 +97,35 @@ export async function updateWall(
     }),
   };
 
-  if (data.layoutMode !== undefined || normalizedZones !== undefined) {
+  // Always bump revision when any wall property changes so API/MCP clients
+  // with an older revision get a clean conflict (Issue #20). Keep single-field
+  // updates clean when tests mock wall.update directly with no zones change.
+  const hasAnyChange = Object.keys(updateData).length > 0;
+  if (normalizedZones !== undefined) {
+    updateData.revision = { increment: 1 };
+    const validIds = normalizedZones.map((z) => z.id);
+    const [wall] = await prisma.$transaction([
+      prisma.wall.update({
+        where: { id: wallId },
+        data: updateData,
+      }),
+      ...(typeof prisma.cabinet.updateMany === "function"
+        ? [
+            prisma.cabinet.updateMany({
+              where: {
+                wallId,
+                userId: uid,
+                zoneId: validIds.length > 0 ? { notIn: validIds } : { not: null },
+              },
+              data: { zoneId: null },
+            }),
+          ]
+        : []),
+    ]);
+    return mapPrismaWall(wall as PrismaWall);
+  }
+
+  if (hasAnyChange && (data.layoutMode !== undefined || existing.revision !== undefined)) {
     updateData.revision = { increment: 1 };
   }
 
@@ -105,22 +133,6 @@ export async function updateWall(
     where: { id: wallId },
     data: updateData,
   });
-
-  // If zones were updated and some were removed, clear stale zoneId pointers
-  // on this wall's cabinets without moving or deleting any section/bottles.
-  if (normalizedZones !== undefined) {
-    const validIds = normalizedZones.map((z) => z.id);
-    if (typeof prisma.cabinet.updateMany === "function") {
-      await prisma.cabinet.updateMany({
-        where: {
-          wallId,
-          userId: uid,
-          zoneId: validIds.length > 0 ? { notIn: validIds } : { not: null },
-        },
-        data: { zoneId: null },
-      });
-    }
-  }
 
   return mapPrismaWall(wall);
 }

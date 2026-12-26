@@ -52,9 +52,9 @@ interface AddWineDialogProps {
   /** Wines that are not placed in any rack */
   unfiledWines?: Wine[];
   /** Called when user picks an unfiled wine to place into a cabinet slot */
-  onPlaceWine?: (wineId: string, cabinetId: string, row?: number, col?: number) => void;
+  onPlaceWine?: (wineId: string, cabinetId: string, row?: number, col?: number, depth?: number) => void;
   /** Pre-selected slot from clicking a specific empty slot */
-  pendingSlot?: { cabinetId: string; row: number; col: number } | null;
+  pendingSlot?: { cabinetId: string; row: number; col: number; depth?: number } | null;
   /** Called when user wants to scan a wine list (opens external dialog) */
   onScanWineList?: () => void;
 }

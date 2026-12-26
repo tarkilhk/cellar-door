@@ -166,4 +166,33 @@ describe("SearchCommandPalette", () => {
       expect(screen.getByText(/wines indexed/i)).toBeInTheDocument();
     });
   });
+
+  it("refreshes search data when reopened so moved or removed wines are never stale (#14)", async () => {
+    const { fetchWines } = await import("@/lib/data");
+    vi.mocked(fetchWines).mockClear();
+
+    searchState.open = true;
+    const { rerender } = render(<SearchCommandPalette />);
+    await waitFor(() => {
+      expect(screen.getByText(/wines indexed/i)).toBeInTheDocument();
+    });
+    expect(vi.mocked(fetchWines)).toHaveBeenCalledTimes(1);
+
+    // Close and reopen with updated wine list
+    searchState.open = false;
+    rerender(<SearchCommandPalette />);
+
+    vi.mocked(fetchWines).mockResolvedValueOnce([
+      { ...wines[0], name: "Caymus Renamed" },
+    ] as never);
+    searchState.open = true;
+    rerender(<SearchCommandPalette />);
+
+    await waitFor(() => {
+      expect(vi.mocked(fetchWines)).toHaveBeenCalledTimes(2);
+    });
+    const input = await screen.findByPlaceholderText(/search wines/i);
+    fireEvent.change(input, { target: { value: "renamed" } });
+    expect(await screen.findByText("Caymus Renamed")).toBeInTheDocument();
+  });
 });

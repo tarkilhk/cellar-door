@@ -9,10 +9,7 @@ import {
   createSectionLayout,
   type SectionCreatePayload,
 } from "@/server/layout-api";
-import {
-  findIdempotentResponse,
-  saveIdempotentResponse,
-} from "@/server/idempotency";
+import { hashIdempotentPayload } from "@/server/idempotency";
 
 export async function OPTIONS() {
   return new Response(null, { status: 204, headers: corsHeaders });
@@ -38,36 +35,32 @@ export async function POST(
 
   const { searchParams } = new URL(request.url);
   const dryRun = body.dryRun === true || searchParams.get("dryRun") === "true";
-  const idemKey = request.headers.get("Idempotency-Key");
+  const idemKey = request.headers.get("Idempotency-Key")?.trim();
   const idemPath = `/api/v1/layout/walls/${wallId}/sections`;
-
-  if (!dryRun && idemKey) {
-    const replay = await findIdempotentResponse(user.id, idemKey, "POST", idemPath);
-    if (replay) return apiSuccess(replay.body, replay.statusCode);
-  }
 
   const result = await createSectionLayout(
     user.id,
     wallId,
     body as unknown as SectionCreatePayload,
-    { dryRun }
+    {
+      dryRun,
+      ...(idemKey && !dryRun
+        ? {
+            idempotency: {
+              key: idemKey,
+              method: "POST",
+              path: idemPath,
+              requestHash: hashIdempotentPayload(body),
+            },
+          }
+        : {}),
+    }
   );
 
   if (!result.ok) {
     return apiError(result.error, result.status, {
       ...(result.code && { code: result.code }),
     });
-  }
-
-  if (!dryRun && idemKey) {
-    await saveIdempotentResponse(
-      user.id,
-      idemKey,
-      "POST",
-      idemPath,
-      result.status,
-      result.data
-    );
   }
 
   return apiSuccess(result.data, result.status);

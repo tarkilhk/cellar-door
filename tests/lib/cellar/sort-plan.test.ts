@@ -398,4 +398,21 @@ describe("new sort schemes", () => {
     expect(bySlot.get("1")).toBe("three");
     expect(bySlot.get("2")).toBe("unrated");
   });
+
+  it("includes occupied slots on wider per-row rowConfigs without false conflicts (#22)", () => {
+    const cab = {
+      ...mkCab("c1", { rows: 1, cols: 3 }),
+      rowConfigs: [{ row: 0, cols: 5 }],
+    } as unknown as Cabinet;
+    const wines = [
+      mkWine({ id: "w_late", vintage: 2022 }, { cabinetId: "c1", row: 0, col: 0 }),
+      mkWine({ id: "w_wide", vintage: 2010 }, { cabinetId: "c1", row: 0, col: 4 }),
+    ];
+    const plan = buildSortPlan({ wines, cabinets: [cab], walls: WALLS, scheme: "vintage" });
+    expect(plan.conflicts).toHaveLength(0);
+    expect(plan.slotCount).toBe(2);
+    const final = applyMoves(wines, plan.moves);
+    expect(final.get("c1:0:0")).toBe("w_wide");
+    expect(final.get("c1:0:4")).toBe("w_late");
+  });
 });

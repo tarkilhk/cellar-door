@@ -22,6 +22,8 @@ import {
   sharedFieldPatch,
   propagateSharedFields,
   slotBoundsError,
+  checkSlotPlacementAvailable,
+  runInCabinetTx,
 } from "@/server/wine-shared";
 import { wineHistoryData } from "@/server/wine-history-store";
 
@@ -144,8 +146,25 @@ export async function addWine(input: AddWineInput): Promise<Wine | DuplicateWine
     if (cached?.ratings) aiRatings = cached.ratings;
   }
 
-  const wine = await prisma.wine.create({
-    data: wineCreateData(uid, input, aiRatings),
+  const wine = await runInCabinetTx(input.cabinetId, async (tx) => {
+    if (input.cabinetId) {
+      const liveCabinet = await tx.cabinet.findFirst({
+        where: { id: input.cabinetId, userId: uid },
+      });
+      if (!liveCabinet) {
+        throw new Error("Cabinet not found or not owned by you");
+      }
+      const check = await checkSlotPlacementAvailable(tx, uid, liveCabinet, {
+        row: input.row,
+        col: input.col,
+        depth: input.depth ?? 0,
+        checkFit: false,
+      });
+      if (!check.ok) throw new Error(check.error);
+    }
+    return tx.wine.create({
+      data: wineCreateData(uid, input, aiRatings),
+    });
   });
 
   // Seed the canonical CommunityWine baseline from AI critic scores so
@@ -479,10 +498,42 @@ export async function updateWine(
     }),
   };
 
-  const wine = await prisma.wine.update({
-    where: { id: wineId },
-    data: updateData as Prisma.WineUpdateInput,
-  });
+  const locationChanged =
+    data.cabinetId !== undefined ||
+    data.row !== undefined ||
+    data.col !== undefined ||
+    data.depth !== undefined;
+  const mergedRow = data.row !== undefined ? data.row : existing.row;
+  const mergedCol = data.col !== undefined ? data.col : existing.col;
+  const mergedDepth = data.depth !== undefined ? data.depth : existing.depth;
+
+  const wine = await runInCabinetTx(
+    locationChanged ? effectiveCabinetId : null,
+    async (tx) => {
+      if (locationChanged && effectiveCabinetId) {
+        const liveCabinet = await tx.cabinet.findFirst({
+          where: { id: effectiveCabinetId, userId: uid },
+        });
+        if (data.cabinetId !== undefined && data.cabinetId !== null && !liveCabinet) {
+          throw new Error("Cabinet not found or not owned by you");
+        }
+        if (liveCabinet) {
+          const check = await checkSlotPlacementAvailable(tx, uid, liveCabinet, {
+            row: mergedRow,
+            col: mergedCol,
+            depth: mergedDepth,
+            excludeWineId: wineId,
+            checkFit: false,
+          });
+          if (!check.ok) throw new Error(check.error);
+        }
+      }
+      return tx.wine.update({
+        where: { id: wineId },
+        data: updateData as Prisma.WineUpdateInput,
+      });
+    }
+  );
 
   // Propagate wine-level metadata to the user's other bottles of the same wine.
   // A patch is empty when only bottle-specific fields changed (location, notes).
@@ -538,9 +589,27 @@ export async function moveWine(
     assertSlotInBounds(cabinet, row, col, depth);
   }
 
-  const wine = await prisma.wine.update({
-    where: { id: wineId },
-    data: { cabinetId, row, col, depth, zone },
+  const wine = await runInCabinetTx(cabinetId, async (tx) => {
+    if (cabinetId) {
+      const liveCabinet = await tx.cabinet.findFirst({
+        where: { id: cabinetId, userId: uid },
+      });
+      if (!liveCabinet) {
+        throw new Error("Cabinet not found or not owned by you");
+      }
+      const check = await checkSlotPlacementAvailable(tx, uid, liveCabinet, {
+        row,
+        col,
+        depth,
+        excludeWineId: wineId,
+        checkFit: false,
+      });
+      if (!check.ok) throw new Error(check.error);
+    }
+    return tx.wine.update({
+      where: { id: wineId },
+      data: { cabinetId, row, col, depth, zone },
+    });
   });
 
   return mapPrismaWine(wine);

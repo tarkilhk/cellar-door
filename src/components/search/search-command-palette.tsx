@@ -31,27 +31,44 @@ export function SearchCommandPalette() {
   const [walls, setWalls] = useState<Wall[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
   const [selectedIndex, setSelectedIndex] = useState(0);
 
   const resultsListId = "search-results-list";
 
-  // Lazy-load wines + cabinets + walls on first open.
+  // Refresh wines + cabinets + walls each time the palette opens so moved,
+  // renamed, or consumed bottles never display stale locations (Issue #14).
+  // lib/data.ts serves cached reads instantaneously when nothing mutated and
+  // invalidates automatically after every write.
   useEffect(() => {
-    if (open && !loaded && !loadFailed) {
-      Promise.all([
-        fetchWines(userId),
-        fetchCabinets(userId),
-        fetchWalls(userId).catch(() => [] as Wall[]),
-      ])
-        .then(([wineData, cabinetData, wallData]) => {
-          setWines(wineData);
-          setCabinets(cabinetData);
-          setWalls(wallData);
-          setLoaded(true);
-        })
-        .catch(() => setLoadFailed(true));
-    }
-  }, [open, loaded, loadFailed, userId]);
+    if (!open) return;
+    let cancelled = false;
+    setLoadFailed(false);
+    Promise.all([
+      fetchWines(userId),
+      fetchCabinets(userId),
+      fetchWalls(userId).catch(() => [] as Wall[]),
+    ])
+      .then(([wineData, cabinetData, wallData]) => {
+        if (cancelled) return;
+        setWines(wineData);
+        setCabinets(cabinetData);
+        setWalls(wallData);
+        setLoaded(true);
+        setLoadFailed(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setWines([]);
+        setCabinets([]);
+        setWalls([]);
+        setLoaded(false);
+        setLoadFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, userId, retryTick]);
 
   // Reset query when opening
   useEffect(() => {
@@ -197,7 +214,7 @@ export function SearchCommandPalette() {
                 Couldn&rsquo;t load your wines.{" "}
                 <button
                   type="button"
-                  onClick={() => setLoadFailed(false)}
+                  onClick={() => setRetryTick((t) => t + 1)}
                   className="text-primary underline underline-offset-2"
                 >
                   Try again

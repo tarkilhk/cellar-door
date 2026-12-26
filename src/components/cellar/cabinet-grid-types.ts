@@ -38,6 +38,8 @@ export interface CabinetGridProps {
   /** An EMPTY slot to glow gold (e.g. the destination in the sort assistant).
    *  Scoped to this cabinet by the caller, like highlightedWineId. */
   highlightedSlot?: HighlightSlot | null;
+  /** Optional active filter match set: non-matching bottles stay occupied but dimmed (Issue #19). */
+  matchedWineIds?: Set<string> | null;
 }
 
 /** Position of a slot to glow even when it's empty. */
@@ -71,6 +73,8 @@ export interface WineSlotProps {
   isOrientationOverride?: boolean;
   /** Accessible slot description (e.g. shelf + position + orientation). */
   slotAriaLabel?: string;
+  /** True when an active cellar filter excludes this occupied bottle (dimmed, still occupied). */
+  dimmed?: boolean;
 }
 
 export interface GridRowProps {
@@ -98,6 +102,8 @@ export interface GridRowProps {
   shelf?: ShelfDescriptor;
   /** Whether to show a compact shelf header strip above this row. */
   showShelfHeader?: boolean;
+  /** Active filter match set: non-matching occupied slots dim rather than appearing empty. */
+  matchedWineIds?: Set<string> | null;
 }
 
 export interface EditableRowProps {

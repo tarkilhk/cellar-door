@@ -15,6 +15,7 @@
 // Pure + deterministic so it can be unit-tested without React.
 
 import type { Wine, Cabinet, Wall } from "@/types/wine";
+import { getRowCols } from "@/lib/cellar/layout";
 import { bottleFitsSlot, SPARKLING_VARIANTS } from "@/types/wine";
 import { getEffectiveDisposition } from "@/lib/drink-window";
 
@@ -259,7 +260,8 @@ export function buildSortPlan({
     const storage = storageRowsByCab.get(c.id) ?? new Set<number>();
     for (let r = 0; r < c.rows; r++) {
       if (storage.has(r)) continue;
-      for (let col = 0; col < c.cols; col++) {
+      const rowCols = getRowCols(c, r);
+      for (let col = 0; col < rowCols; col++) {
         const w = wineAt.get(`${c.id}:${r}:${col}`);
         if (w) occupiedSlots.push({ cabinetId: c.id, row: r, col });
       }

@@ -280,7 +280,7 @@ export async function createCabinet(
 
 export async function editCabinet(
   cabinetId: string,
-  data: Partial<Omit<Cabinet, "id" | "userId">>,
+  data: Partial<Omit<Cabinet, "id" | "userId">> & { expectedRevision?: number },
   userId?: string | null
 ): Promise<Cabinet | null> {
   assertNotDemoClient("edit sections");

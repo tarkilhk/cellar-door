@@ -13,6 +13,7 @@ import {
 } from "@/components/cellar/wall-settings-dialog";
 import {
   buildWallShelfMap,
+  calcCabinetCapacity,
   calcWallTotals,
   formatZoneTarget,
   getWallLayoutMode,
@@ -27,6 +28,8 @@ interface ViewModeGridProps {
   walls: Wall[];
   cabinets: Cabinet[];
   displayWines: Wine[];
+  /** When search/type filter is active, non-matching bottles stay occupied but visually dimmed (Issue #19). */
+  matchedWineIds?: Set<string> | null;
   moveMode: boolean;
   highlightedWineId: string | null;
   /** Empty slot to glow gold (sort assistant destination). */
@@ -74,6 +77,7 @@ const CabinetGridWrapper = memo(function CabinetGridWrapper({
   onBulkZoneClick,
   highlightedWineId,
   highlightedSlot,
+  matchedWineIds,
 }: {
   cabinet: Cabinet;
   wines: Wine[];
@@ -87,6 +91,7 @@ const CabinetGridWrapper = memo(function CabinetGridWrapper({
   onBulkZoneClick: ViewModeGridProps["onBulkZoneClick"];
   highlightedWineId: ViewModeGridProps["highlightedWineId"];
   highlightedSlot: ViewModeGridProps["highlightedSlot"];
+  matchedWineIds?: Set<string> | null;
 }) {
   const handleWineDrop = useCallback(
     (wineId: string, row: number, col: number) =>
@@ -127,6 +132,7 @@ const CabinetGridWrapper = memo(function CabinetGridWrapper({
         onBulkZoneClick={handleBulkZoneClick}
         highlightedWineId={highlightedWineId}
         highlightedSlot={highlightedSlot}
+        matchedWineIds={matchedWineIds}
       />
     );
   }
@@ -142,6 +148,7 @@ const CabinetGridWrapper = memo(function CabinetGridWrapper({
       onBulkZoneClick={handleBulkZoneClick}
       highlightedWineId={highlightedWineId}
       highlightedSlot={highlightedSlot}
+      matchedWineIds={matchedWineIds}
     />
   );
 });
@@ -152,6 +159,7 @@ export const ViewModeGrid = memo(function ViewModeGrid({
   walls,
   cabinets,
   displayWines,
+  matchedWineIds,
   moveMode,
   highlightedWineId,
   highlightedSlot,
@@ -223,6 +231,7 @@ export const ViewModeGrid = memo(function ViewModeGrid({
               ? highlightedSlot
               : null
           }
+          matchedWineIds={matchedWineIds}
         />
       </div>
     );
@@ -234,12 +243,52 @@ export const ViewModeGrid = memo(function ViewModeGrid({
       ? "flex flex-col items-start gap-5 overflow-x-auto max-w-full"
       : "flex flex-wrap gap-6 overflow-x-auto max-w-full";
 
+    const orderedCabinets = wallCabinets
+      .slice()
+      .sort((a, b) => a.sortOrder - b.sortOrder);
+
     if (!hasZones) {
       return (
         <div className={containerClass} data-layout-mode={layoutMode}>
-          {wallCabinets.map(renderCabinet)}
+          {orderedCabinets.map(renderCabinet)}
         </div>
       );
+    }
+
+    // Group consecutive sections with the same zoneId so ViewModeGrid strictly
+    // preserves saved section sortOrder (including vertical order and middle
+    // unassigned sections) while showing zone headers & totals (Issue #21).
+    const zoneById = new Map(wallTotals.zones.map((zs) => [zs.zone.id, zs]));
+    const blocks: Array<
+      | { kind: "zone"; zoneId: string; cabinets: Cabinet[] }
+      | { kind: "unassigned"; cabinets: Cabinet[] }
+    > = [];
+    const seenZoneIds = new Set<string>();
+
+    for (const cab of orderedCabinets) {
+      const validZoneId = cab.zoneId && zoneById.has(cab.zoneId) ? cab.zoneId : null;
+      const last = blocks[blocks.length - 1];
+      if (validZoneId) {
+        seenZoneIds.add(validZoneId);
+        if (last && last.kind === "zone" && last.zoneId === validZoneId) {
+          last.cabinets.push(cab);
+        } else {
+          blocks.push({ kind: "zone", zoneId: validZoneId, cabinets: [cab] });
+        }
+      } else {
+        if (last && last.kind === "unassigned") {
+          last.cabinets.push(cab);
+        } else {
+          blocks.push({ kind: "unassigned", cabinets: [cab] });
+        }
+      }
+    }
+
+    // Append any configured zones that currently have no assigned sections.
+    for (const zs of wallTotals.zones) {
+      if (!seenZoneIds.has(zs.zone.id)) {
+        blocks.push({ kind: "zone", zoneId: zs.zone.id, cabinets: [] });
+      }
     }
 
     return (
@@ -262,12 +311,43 @@ export const ViewModeGrid = memo(function ViewModeGrid({
           </div>
         </div>
 
-        {/* Grouped zone blocks (each preserves vertical or side-by-side layout) */}
-        {wallTotals.zones.map((zs) => {
+        {/* Ordered blocks following saved section sortOrder */}
+        {blocks.map((block, blockIdx) => {
+          if (block.kind === "unassigned") {
+            const blockOcc = block.cabinets.reduce(
+              (sum, c) => sum + (cabinetWineMap.get(c.id)?.length ?? 0),
+              0
+            );
+            const blockCap = block.cabinets.reduce(
+              (sum, c) => sum + calcCabinetCapacity(c),
+              0
+            );
+            return (
+              <section
+                key={`unassigned-${blockIdx}`}
+                aria-label="Unassigned sections"
+                className="space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <h2 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                    Other Sections
+                  </h2>
+                  <span className="text-xs text-muted-foreground">
+                    {blockOcc} / {blockCap}
+                  </span>
+                </div>
+                <div className={cn(containerClass)}>
+                  {block.cabinets.map(renderCabinet)}
+                </div>
+              </section>
+            );
+          }
+
+          const zs = zoneById.get(block.zoneId)!;
           const targetLabel = formatZoneTarget(zs.zone);
           return (
             <section
-              key={zs.zone.id}
+              key={`${zs.zone.id}-${blockIdx}`}
               aria-label={`${zs.zone.name} zone`}
               className="space-y-2.5 rounded-xl border border-border/60 bg-card/40 p-3"
             >
@@ -289,9 +369,9 @@ export const ViewModeGrid = memo(function ViewModeGrid({
                   {zs.occupied} / {zs.capacity} ({zs.available} open)
                 </span>
               </div>
-              {zs.cabinets.length > 0 ? (
+              {block.cabinets.length > 0 ? (
                 <div className={cn(containerClass)}>
-                  {zs.cabinets.map(renderCabinet)}
+                  {block.cabinets.map(renderCabinet)}
                 </div>
               ) : (
                 <p className="text-xs text-muted-foreground italic py-2">
@@ -301,26 +381,6 @@ export const ViewModeGrid = memo(function ViewModeGrid({
             </section>
           );
         })}
-
-        {/* Unassigned sections remain visible and count toward overall wall total only */}
-        {wallTotals.unassigned.cabinets.length > 0 && (
-          <section
-            aria-label="Unassigned sections"
-            className="space-y-2.5"
-          >
-            <div className="flex items-center justify-between gap-2 px-1">
-              <h2 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                Other Sections
-              </h2>
-              <span className="text-xs text-muted-foreground">
-                {wallTotals.unassigned.occupied} / {wallTotals.unassigned.capacity}
-              </span>
-            </div>
-            <div className={cn(containerClass)}>
-              {wallTotals.unassigned.cabinets.map(renderCabinet)}
-            </div>
-          </section>
-        )}
       </div>
     );
   }

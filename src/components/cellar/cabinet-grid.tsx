@@ -39,6 +39,7 @@ export function CabinetGrid({
   shelfMap: externalShelfMap,
   highlightedWineId,
   highlightedSlot,
+  matchedWineIds,
 }: CabinetGridProps) {
   // Group wines by row-col for depth support
   const wineMap = useMemo(() => {
@@ -149,6 +150,7 @@ export function CabinetGrid({
     highlightedWineId,
     highlightedCell,
     highlightedSlot: scopedSlot,
+    matchedWineIds,
   });
 
   // Auto-scale for racks wider than the viewport (view mode only)
@@ -282,6 +284,7 @@ function buildRowElements({
   highlightedWineId,
   highlightedCell,
   highlightedSlot,
+  matchedWineIds,
 }: {
   effectiveRows: number;
   storageRowMap: Map<number, StorageRow>;
@@ -305,6 +308,7 @@ function buildRowElements({
   highlightedWineId?: string | null;
   highlightedCell: { row: number; col: number } | null;
   highlightedSlot?: import("./cabinet-grid-types").HighlightSlot | null;
+  matchedWineIds?: Set<string> | null;
 }): ReactNode[] {
   const rowElements: ReactNode[] = [];
   const isStructEdit = editable && !moveOnly;
@@ -377,6 +381,7 @@ function buildRowElements({
           }
           shelf={shelfDesc}
           showShelfHeader={!isStructEdit && showAnyShelfHeader}
+          matchedWineIds={matchedWineIds}
         />
       );
     }

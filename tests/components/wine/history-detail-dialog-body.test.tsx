@@ -63,9 +63,15 @@ describe("HistoryDetailDialog (shared WineDetailBody)", () => {
     expect(screen.getByText("Napa")).toBeInTheDocument();
     expect(screen.getByText("Purchase Price")).toBeInTheDocument();
     expect(screen.getByText("Classic Napa cab.")).toBeInTheDocument();
-    // History context: reason badge + removed date
+    // History context: reason badge + removed date (computed in local TZ so
+    // the test passes regardless of UTC vs UTC+8 host timezone — Issue #16).
+    const expectedDate = new Date(ITEM.removedAt).toLocaleDateString("en-US", {
+      month: "long",
+      day: "numeric",
+      year: "numeric",
+    });
     expect(screen.getByText("Drank")).toBeInTheDocument();
-    expect(screen.getByText(/Removed March 5, 2026/)).toBeInTheDocument();
+    expect(screen.getByText(new RegExp(`Removed ${expectedDate}`))).toBeInTheDocument();
     // Final rating (consumeRating wins over rating)
     expect(screen.getByText("FINAL RATING", { exact: false })).toBeInTheDocument();
     expect(screen.getByText("4.5")).toBeInTheDocument();

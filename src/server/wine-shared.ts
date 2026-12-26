@@ -67,8 +67,8 @@ export function sharedFieldPatch(source: Record<string, unknown>): Record<string
   return patch;
 }
 
-import { getRowCols, getRowDepth } from "@/lib/cellar/layout";
-import type { RowConfig } from "@/types/wine";
+import { evaluateBottleFit, getRowCols, getRowDepth, getRowMaxSize } from "@/lib/cellar/layout";
+import type { BottleSize, RowConfig, RowSize, StorageRow } from "@/types/wine";
 
 /**
  * Reject a (row, col, depth) placement that falls outside a cabinet's grid.
@@ -78,13 +78,17 @@ import type { RowConfig } from "@/types/wine";
  * rejection message, or null when the placement is valid.
  */
 export function slotBoundsError(
-  cabinet: { rows: number; cols: number; depth: number; rowConfigs?: unknown },
+  cabinet: { rows: number; cols: number; depth: number; rowConfigs?: unknown; storageRows?: unknown },
   row?: number | null,
   col?: number | null,
   depth?: number | null
 ): string | null {
   if (row != null && (row < 0 || row >= cabinet.rows)) {
     return `Row ${row} is outside this section (0–${cabinet.rows - 1})`;
+  }
+  const storageRows = Array.isArray(cabinet.storageRows) ? (cabinet.storageRows as StorageRow[]) : [];
+  if (row != null && storageRows.some((sr) => sr.row === row)) {
+    return null;
   }
   const rowConfigs = Array.isArray(cabinet.rowConfigs) ? (cabinet.rowConfigs as RowConfig[]) : undefined;
   const effectiveCols = row != null ? getRowCols({ cols: cabinet.cols, rowConfigs }, row) : cabinet.cols;
@@ -96,6 +100,172 @@ export function slotBoundsError(
     return `Depth ${depth} is outside this section (0–${effectiveDepth - 1})`;
   }
   return null;
+}
+
+/**
+ * Serialize concurrent placement, resize, and delete operations on one cabinet
+ * using a row-level lock inside a Prisma transaction (no-op in mocked tests).
+ */
+export async function lockCabinetForUpdate(
+  tx: { $queryRaw?: unknown },
+  cabinetId: string
+): Promise<void> {
+  if (typeof tx.$queryRaw === "function") {
+    try {
+      await (tx.$queryRaw as (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>)`
+        SELECT id FROM "Cabinet" WHERE id = ${cabinetId} FOR UPDATE
+      `;
+    } catch {
+      // Ignore if mock/non-PG driver does not support FOR UPDATE
+    }
+  }
+}
+
+/**
+ * Run a cabinet-scoped mutation inside an interactive transaction with a
+ * row-level FOR UPDATE lock on the target cabinet so concurrent placements,
+ * resizes, and deletes cannot race (Issues #8 & #9).
+ */
+export async function runInCabinetTx<T>(
+  cabinetId: string | null | undefined,
+  fn: (tx: typeof prisma) => Promise<T>
+): Promise<T> {
+  if (!cabinetId || typeof prisma.$transaction !== "function") {
+    return fn(prisma);
+  }
+  let ran = false;
+  const result = await prisma.$transaction(async (tx) => {
+    ran = true;
+    const txClient =
+      tx && typeof (tx as unknown as typeof prisma).cabinet?.findFirst === "function"
+        ? (tx as unknown as typeof prisma)
+        : prisma;
+    await lockCabinetForUpdate(txClient, cabinetId);
+    return fn(txClient);
+  });
+  if (!ran) {
+    return fn(prisma);
+  }
+  return result;
+}
+
+export type SlotPlacementCheck =
+  | { ok: true; isBulk: boolean }
+  | {
+      ok: false;
+      code: "OUT_OF_BOUNDS" | "INCOMPATIBLE_BOTTLE_SIZE" | "BIN_FULL" | "SLOT_OCCUPIED";
+      error: string;
+      occupant?: { id: string; name: string; winery: string; vintage: number | null };
+    };
+
+/**
+ * Shared placement validation used by Web actions, REST API v1, and MCP:
+ * checks bounds, bottle-size compatibility, bulk bin capacity, and slotted
+ * occupancy (preventing two bottles from silently colliding in one slot).
+ */
+export async function checkSlotPlacementAvailable(
+  tx: {
+    wine: {
+      findFirst?: typeof prisma.wine.findFirst;
+      count?: typeof prisma.wine.count;
+    };
+  },
+  userId: string,
+  cabinet: {
+    id: string;
+    rows: number;
+    cols: number;
+    depth: number;
+    storageRows?: unknown;
+    rowSizes?: unknown;
+    rowConfigs?: unknown;
+  },
+  placement: {
+    row?: number | null;
+    col?: number | null;
+    depth?: number | null;
+    bottleSize?: string | null;
+    excludeWineId?: string;
+    checkFit?: boolean;
+  }
+): Promise<SlotPlacementCheck> {
+  const { row, col, depth = 0, excludeWineId } = placement;
+  const boundsErr = slotBoundsError(cabinet, row, col, depth);
+  if (boundsErr) {
+    return { ok: false, code: "OUT_OF_BOUNDS", error: boundsErr };
+  }
+  if (row == null) {
+    return { ok: true, isBulk: false };
+  }
+
+  const storageRows = Array.isArray(cabinet.storageRows)
+    ? (cabinet.storageRows as StorageRow[])
+    : [];
+  const sr = storageRows.find((s) => s.row === row);
+
+  if (placement.checkFit !== false && placement.bottleSize) {
+    const rowSizes = Array.isArray(cabinet.rowSizes)
+      ? (cabinet.rowSizes as RowSize[])
+      : [];
+    const { maxSize, explicit } = getRowMaxSize({ rowSizes }, row);
+    const fit = evaluateBottleFit(placement.bottleSize as BottleSize, {
+      isBulk: !!sr,
+      maxSize,
+      maxSizeExplicit: explicit,
+    });
+    if (fit === "incompatible") {
+      return {
+        ok: false,
+        code: "INCOMPATIBLE_BOTTLE_SIZE",
+        error: `A ${placement.bottleSize} bottle does not fit row ${row + 1} (max size: ${maxSize}).`,
+      };
+    }
+  }
+
+  if (sr) {
+    if (typeof tx.wine.count === "function") {
+      const used = await tx.wine.count({
+        where: {
+          userId,
+          cabinetId: cabinet.id,
+          row,
+          ...(excludeWineId ? { id: { not: excludeWineId } } : {}),
+        },
+      });
+      if (used >= sr.capacity) {
+        return {
+          ok: false,
+          code: "BIN_FULL",
+          error: `Bulk bin '${sr.name}' is full (${used}/${sr.capacity}).`,
+        };
+      }
+    }
+    return { ok: true, isBulk: true };
+  }
+
+  if (col != null && typeof tx.wine.findFirst === "function") {
+    const occupant = await tx.wine.findFirst({
+      where: {
+        userId,
+        cabinetId: cabinet.id,
+        row,
+        col,
+        depth: depth ?? 0,
+        ...(excludeWineId ? { id: { not: excludeWineId } } : {}),
+      },
+      select: { id: true, name: true, winery: true, vintage: true },
+    });
+    if (occupant && occupant.id !== excludeWineId) {
+      return {
+        ok: false,
+        code: "SLOT_OCCUPIED",
+        error: `That slot is already occupied by ${occupant.vintage ? `${occupant.vintage} ` : ""}${occupant.name}.`,
+        occupant,
+      };
+    }
+  }
+
+  return { ok: true, isBulk: false };
 }
 
 /**

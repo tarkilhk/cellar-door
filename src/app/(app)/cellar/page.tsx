@@ -90,15 +90,23 @@ function CellarPageInner() {
   // typing fast. ViewModeGrid is memoized, so while the deferred value is
   // unchanged those keystroke renders skip the grid entirely.
   const deferredSearch = useDeferredValue(searchQuery);
-  const filteredWines = useMemo(() => {
-    if (!deferredSearch.trim()) return data.displayWines;
-    const q = deferredSearch.toLowerCase();
-    return data.displayWines.filter(
-      (w) =>
+  const isFilterActive =
+    data.selectedType !== "all" || deferredSearch.trim().length > 0;
+  const matchedWineIds = useMemo(() => {
+    if (!isFilterActive) return null;
+    const q = deferredSearch.trim().toLowerCase();
+    const ids = new Set<string>();
+    for (const w of data.displayWines) {
+      if (
+        !q ||
         w.name?.toLowerCase().includes(q) ||
         w.winery?.toLowerCase().includes(q)
-    );
-  }, [deferredSearch, data.displayWines]);
+      ) {
+        ids.add(w.id);
+      }
+    }
+    return ids;
+  }, [isFilterActive, deferredSearch, data.displayWines]);
 
   // --- Onboarding wizard ---
   // First-run setup shows only for a loaded, empty account that hasn't
@@ -156,9 +164,10 @@ function CellarPageInner() {
     async (
       wineId: string,
       dest: { cabinetId: string; row: number; col: number } | null
-    ) => {
-      if (dest) await handleWineMove(wineId, dest.cabinetId, dest.row, dest.col);
-      else await handleUnfileWine(wineId);
+    ): Promise<boolean> => {
+      if (dest) return handleWineMove(wineId, dest.cabinetId, dest.row, dest.col);
+      await handleUnfileWine(wineId);
+      return true;
     },
     [handleWineMove, handleUnfileWine]
   );
@@ -312,7 +321,7 @@ function CellarPageInner() {
           draftZones={mode.draftZones}
           onChangeLayoutMode={mode.setDraftLayoutMode}
           onChangeZones={mode.setDraftZones}
-          displayWines={data.displayWines}
+          displayWines={data.wines}
           selectedWallId={data.selectedWallId}
           selectedSectionId={mode.selectedSectionId}
           activeRowPopover={mode.activeRowPopover}
@@ -341,7 +350,8 @@ function CellarPageInner() {
           selectedWall={data.selectedWall}
           walls={data.walls}
           cabinets={data.cabinets}
-          displayWines={filteredWines}
+          displayWines={data.wines}
+          matchedWineIds={matchedWineIds}
           moveMode={mode.moveMode}
           highlightedWineId={data.highlightedWineId}
           highlightedSlot={data.highlightedSlot}

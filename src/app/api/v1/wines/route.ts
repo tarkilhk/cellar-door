@@ -8,7 +8,11 @@ import {
   corsHeaders,
 } from "@/lib/api-auth";
 import { serializeWine } from "@/lib/api-serialize";
-import { slotBoundsError } from "@/server/wine-shared";
+import {
+  checkSlotPlacementAvailable,
+  runInCabinetTx,
+  slotBoundsError,
+} from "@/server/wine-shared";
 import { SPARKLING_VARIANTS, isSparklingType } from "@/types/wine";
 
 /** Handle CORS preflight */
@@ -93,6 +97,10 @@ export async function POST(request: NextRequest) {
       typeof body.cabinetId === "string" && body.cabinetId.trim() !== ""
         ? body.cabinetId
         : null;
+    const reqRow = body.row != null ? Number(body.row) : null;
+    const reqCol = body.col != null ? Number(body.col) : null;
+    const reqDepth = body.depth != null ? Number(body.depth) : 0;
+
     if (resolvedCabinetId) {
       const cabinet = await prisma.cabinet.findFirst({
         where: { id: resolvedCabinetId, userId: user.id },
@@ -100,64 +108,93 @@ export async function POST(request: NextRequest) {
       if (!cabinet) {
         return apiError("Cabinet not found or not owned by you.", 403);
       }
-      // Same placement-bounds rule as the addWine server action, so an API
-      // write can't park a bottle outside the grid where it never renders.
-      const boundsError = slotBoundsError(
-        cabinet,
-        body.row != null ? Number(body.row) : null,
-        body.col != null ? Number(body.col) : null,
-        body.depth != null ? Number(body.depth) : 0
-      );
+      const boundsError = slotBoundsError(cabinet, reqRow, reqCol, reqDepth);
       if (boundsError) return apiError(boundsError, 400);
     }
 
-    const wine = await prisma.wine.create({
-      data: {
-        userId: user.id,
-        name: body.name as string,
-        cabinetId: resolvedCabinetId,
-        barcode: (body.barcode as string) ?? "",
-        winery: (body.winery as string) ?? "",
-        region: (body.region as string) ?? "",
-        country: (body.country as string) ?? "",
-        vintage: body.vintage != null ? Number(body.vintage) : null,
-        type: ((body.type as string) ?? "red").toLowerCase(),
-        sparkling: body.sparkling !== undefined
-          ? !!body.sparkling
-          : isSparklingType((body.type as string) ?? ""),
-        bottleSize:
-          typeof body.bottleSize === "string" &&
-          ["half", "standard", "magnum", "large"].includes(body.bottleSize)
-            ? body.bottleSize
-            : "standard",
-        grapeVariety: (body.grapeVariety as string) ?? "",
-        userRating: body.userRating != null ? Number(body.userRating) : null,
-        imageUrl: (body.imageUrl as string) ?? "",
-        price: body.price != null ? Number(body.price) : null,
-        retailPrice: body.retailPrice != null ? Number(body.retailPrice) : null,
-        purchaseDate: (body.purchaseDate as string) ?? "",
-        drinkBy: (body.drinkBy as string) ?? "",
-        notes: (body.notes as string) ?? "",
-        description: (body.description as string) ?? "",
-        foodPairings: (body.foodPairings as string) ?? "",
-        alcohol: (body.alcohol as string) ?? "",
-        row: body.row != null ? Number(body.row) : null,
-        col: body.col != null ? Number(body.col) : null,
-        depth: body.depth != null ? Number(body.depth) : 0,
-        zone: (body.zone as string) ?? "",
-        orientation:
-          body.orientation === "base" || body.orientation === "neck"
-            ? body.orientation
-            : null,
-        disposition: (body.disposition as string) ?? "",
-        drinkWindow: (body.drinkWindow as string) ?? "",
-        tags: Array.isArray(body.tags) ? body.tags.filter((t: unknown) => typeof t === "string") : [],
-        tastingNotes: (body.tastingNotes as string) ?? "",
-        aiRatings: (body.aiRatings ?? Prisma.JsonNull) as Prisma.InputJsonValue,
-      },
+    const createResult = await runInCabinetTx(resolvedCabinetId, async (tx) => {
+      if (resolvedCabinetId) {
+        const liveCabinet = await tx.cabinet.findFirst({
+          where: { id: resolvedCabinetId, userId: user.id },
+        });
+        if (!liveCabinet) {
+          return {
+            ok: false as const,
+            status: 403,
+            error: "Cabinet not found or not owned by you.",
+          };
+        }
+        const check = await checkSlotPlacementAvailable(tx, user.id, liveCabinet, {
+          row: reqRow,
+          col: reqCol,
+          depth: reqDepth,
+          checkFit: false,
+        });
+        if (!check.ok) {
+          return {
+            ok: false as const,
+            status: check.code === "OUT_OF_BOUNDS" ? 400 : 409,
+            code: check.code,
+            error: check.error,
+          };
+        }
+      }
+
+      const created = await tx.wine.create({
+        data: {
+          userId: user.id,
+          name: body.name as string,
+          cabinetId: resolvedCabinetId,
+          barcode: (body.barcode as string) ?? "",
+          winery: (body.winery as string) ?? "",
+          region: (body.region as string) ?? "",
+          country: (body.country as string) ?? "",
+          vintage: body.vintage != null ? Number(body.vintage) : null,
+          type: ((body.type as string) ?? "red").toLowerCase(),
+          sparkling: body.sparkling !== undefined
+            ? !!body.sparkling
+            : isSparklingType((body.type as string) ?? ""),
+          bottleSize:
+            typeof body.bottleSize === "string" &&
+            ["half", "standard", "magnum", "large"].includes(body.bottleSize)
+              ? body.bottleSize
+              : "standard",
+          grapeVariety: (body.grapeVariety as string) ?? "",
+          userRating: body.userRating != null ? Number(body.userRating) : null,
+          imageUrl: (body.imageUrl as string) ?? "",
+          price: body.price != null ? Number(body.price) : null,
+          retailPrice: body.retailPrice != null ? Number(body.retailPrice) : null,
+          purchaseDate: (body.purchaseDate as string) ?? "",
+          drinkBy: (body.drinkBy as string) ?? "",
+          notes: (body.notes as string) ?? "",
+          description: (body.description as string) ?? "",
+          foodPairings: (body.foodPairings as string) ?? "",
+          alcohol: (body.alcohol as string) ?? "",
+          row: reqRow,
+          col: reqCol,
+          depth: reqDepth,
+          zone: (body.zone as string) ?? "",
+          orientation:
+            body.orientation === "base" || body.orientation === "neck"
+              ? body.orientation
+              : null,
+          disposition: (body.disposition as string) ?? "",
+          drinkWindow: (body.drinkWindow as string) ?? "",
+          tags: Array.isArray(body.tags) ? body.tags.filter((t: unknown) => typeof t === "string") : [],
+          tastingNotes: (body.tastingNotes as string) ?? "",
+          aiRatings: (body.aiRatings ?? Prisma.JsonNull) as Prisma.InputJsonValue,
+        },
+      });
+      return { ok: true as const, wine: created };
     });
 
-    return apiSuccess(serializeWine(wine), 201);
+    if (!createResult.ok) {
+      return apiError(createResult.error, createResult.status, {
+        ...(createResult.code && { code: createResult.code }),
+      });
+    }
+
+    return apiSuccess(serializeWine(createResult.wine), 201);
   } catch (err) {
     console.error("[API v1/wines POST]", err);
     return apiError("Failed to create wine.", 500);

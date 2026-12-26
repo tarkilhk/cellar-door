@@ -8,8 +8,10 @@ import {
 } from "@/lib/api-auth";
 import { wineHistoryData } from "@/server/wine-history-store";
 import {
-  findIdempotentResponse,
-  saveIdempotentResponse,
+  checkIdempotencyReplay,
+  hashIdempotentPayload,
+  isUniqueConstraintError,
+  recordIdempotencyInTx,
 } from "@/server/idempotency";
 
 export async function OPTIONS() {
@@ -32,19 +34,33 @@ export async function POST(
   const user = authResult.user;
   const { id } = await params;
 
-  const idemKey = request.headers.get("Idempotency-Key");
-  const idemPath = `/api/v1/wines/${id}/consume`;
-  if (idemKey) {
-    const replay = await findIdempotentResponse(user.id, idemKey, "POST", idemPath);
-    if (replay) return apiSuccess(replay.body, replay.statusCode);
-  }
-
   let body: Record<string, unknown> = {};
   try {
     const text = await request.text();
     if (text.trim()) body = JSON.parse(text);
   } catch {
     return apiError("Invalid JSON body.", 400);
+  }
+
+  const idemKey = request.headers.get("Idempotency-Key")?.trim();
+  const idemPath = `/api/v1/wines/${id}/consume`;
+  const requestHash = idemKey ? hashIdempotentPayload(body) : "";
+  if (idemKey) {
+    const replay = await checkIdempotencyReplay(
+      user.id,
+      idemKey,
+      "POST",
+      idemPath,
+      requestHash
+    );
+    if (replay.status === "hit") return apiSuccess(replay.body, replay.statusCode);
+    if (replay.status === "mismatch") {
+      return apiError(
+        "Idempotency key was already used with a different request payload.",
+        409,
+        { code: "IDEMPOTENCY_CONFLICT" }
+      );
+    }
   }
 
   const wine = await prisma.wine.findFirst({
@@ -64,20 +80,74 @@ export async function POST(
       : null;
   const notes = typeof body.notes === "string" ? body.notes : "";
 
-  let historyRow: { id: string };
   try {
-    const [created] = await prisma.$transaction([
-      prisma.wineHistory.create({
+    const payload = await prisma.$transaction(async (tx) => {
+      if (typeof tx.wine.deleteMany === "function") {
+        const del = await tx.wine.deleteMany({ where: { id, userId: user.id } });
+        if (del.count === 0) {
+          throw Object.assign(new Error("ALREADY_CONSUMED"), { code: "P2025" });
+        }
+      } else {
+        await tx.wine.delete({ where: { id } });
+      }
+
+      const historyRow = await tx.wineHistory.create({
         data: wineHistoryData(user.id, wine, {
           reason,
           consumeRating: rating,
           consumeNotes: notes,
         }),
-      }),
-      prisma.wine.delete({ where: { id } }),
-    ]);
-    historyRow = created;
+      });
+
+      const result = {
+        consumed: true,
+        wineId: id,
+        historyId: historyRow.id,
+        reason,
+        freedLocation: wine.cabinetId
+          ? {
+              cabinetId: wine.cabinetId,
+              row: wine.row,
+              col: wine.col,
+              depth: wine.depth,
+            }
+          : null,
+      };
+
+      if (idemKey) {
+        await recordIdempotencyInTx(tx, {
+          userId: user.id,
+          key: idemKey,
+          method: "POST",
+          path: idemPath,
+          requestHash,
+          statusCode: 200,
+          body: result,
+        });
+      }
+
+      return result;
+    });
+
+    return apiSuccess(payload);
   } catch (err) {
+    if (idemKey && isUniqueConstraintError(err)) {
+      const replay = await checkIdempotencyReplay(
+        user.id,
+        idemKey,
+        "POST",
+        idemPath,
+        requestHash
+      );
+      if (replay.status === "hit") return apiSuccess(replay.body, replay.statusCode);
+      if (replay.status === "mismatch") {
+        return apiError(
+          "Idempotency key was already used with a different request payload.",
+          409,
+          { code: "IDEMPOTENCY_CONFLICT" }
+        );
+      }
+    }
     const code = (err as { code?: string })?.code;
     if (code === "P2025") {
       return apiError("Wine was already consumed or removed.", 409, {
@@ -86,25 +156,4 @@ export async function POST(
     }
     return apiError("Failed to record bottle consumption.", 500);
   }
-
-  const payload = {
-    consumed: true,
-    wineId: id,
-    historyId: historyRow.id,
-    reason,
-    freedLocation: wine.cabinetId
-      ? {
-          cabinetId: wine.cabinetId,
-          row: wine.row,
-          col: wine.col,
-          depth: wine.depth,
-        }
-      : null,
-  };
-
-  if (idemKey) {
-    await saveIdempotentResponse(user.id, idemKey, "POST", idemPath, 200, payload);
-  }
-
-  return apiSuccess(payload);
 }

@@ -7,7 +7,13 @@ import {
   corsHeaders,
 } from "@/lib/api-auth";
 import { serializeWine } from "@/lib/api-serialize";
-import { propagateSharedFields, sharedFieldPatch, slotBoundsError } from "@/server/wine-shared";
+import {
+  checkSlotPlacementAvailable,
+  propagateSharedFields,
+  runInCabinetTx,
+  sharedFieldPatch,
+  slotBoundsError,
+} from "@/server/wine-shared";
 import { wineHistoryData } from "@/server/wine-history-store";
 
 /** Handle CORS preflight */
@@ -71,34 +77,34 @@ export async function PUT(
   }
 
   try {
-    // Resolve the cabinet this update targets: the new one if cabinetId is
-    // being set, otherwise the wine's current cabinet (for in-place row/col
-    // moves) — the same rule updateWine applies. Ownership is enforced only
-    // when the cabinet is CHANGING; the current cabinet of an owned wine is
-    // trusted, and a missing one just skips the bounds check.
     const changingCabinet = body.cabinetId !== undefined && body.cabinetId !== null;
-    const effectiveCabinetId = changingCabinet
-      ? (body.cabinetId as string)
-      : existing.cabinetId;
-    const cabinet = effectiveCabinetId
-      ? await prisma.cabinet.findFirst({
-          where: { id: effectiveCabinetId, userId: user.id },
-        })
-      : null;
-    if (changingCabinet && !cabinet) {
-      return apiError("Cabinet not found or not owned by you.", 403);
-    }
-    // Same placement-bounds rule as updateWine, so an API write can't park a
-    // bottle outside the grid where it never renders.
-    if (cabinet) {
-      const mergedRow =
-        body.row !== undefined ? (body.row != null ? Number(body.row) : null) : existing.row;
-      const mergedCol =
-        body.col !== undefined ? (body.col != null ? Number(body.col) : null) : existing.col;
-      const mergedDepth =
-        body.depth !== undefined ? (body.depth != null ? Number(body.depth) : null) : existing.depth;
-      const boundsError = slotBoundsError(cabinet, mergedRow, mergedCol, mergedDepth);
-      if (boundsError) return apiError(boundsError, 400);
+    const effectiveCabinetId =
+      body.cabinetId !== undefined
+        ? (body.cabinetId as string | null)
+        : existing.cabinetId;
+    const locationChanged =
+      body.cabinetId !== undefined ||
+      body.row !== undefined ||
+      body.col !== undefined ||
+      body.depth !== undefined;
+    const mergedRow =
+      body.row !== undefined ? (body.row != null ? Number(body.row) : null) : existing.row;
+    const mergedCol =
+      body.col !== undefined ? (body.col != null ? Number(body.col) : null) : existing.col;
+    const mergedDepth =
+      body.depth !== undefined ? (body.depth != null ? Number(body.depth) : null) : existing.depth;
+
+    if (effectiveCabinetId) {
+      const cabinet = await prisma.cabinet.findFirst({
+        where: { id: effectiveCabinetId, userId: user.id },
+      });
+      if (changingCabinet && !cabinet) {
+        return apiError("Cabinet not found or not owned by you.", 403);
+      }
+      if (cabinet) {
+        const boundsError = slotBoundsError(cabinet, mergedRow, mergedCol, mergedDepth);
+        if (boundsError) return apiError(boundsError, 400);
+      }
     }
 
     // AI enrichment fields: coerced once here so the addressed bottle and its
@@ -113,59 +119,105 @@ export async function PUT(
       else if (v instanceof Date) aiUpdates.aiEnrichedAt = v;
     }
 
-    const wine = await prisma.wine.update({
-      where: { id },
-      data: {
-        ...(body.name !== undefined && { name: body.name as string }),
-        ...(body.cabinetId !== undefined && { cabinetId: body.cabinetId as string | null }),
-        ...(body.barcode !== undefined && { barcode: body.barcode as string }),
-        ...(body.winery !== undefined && { winery: body.winery as string }),
-        ...(body.region !== undefined && { region: body.region as string }),
-        ...(body.country !== undefined && { country: body.country as string }),
-        ...(body.vintage !== undefined && {
-          vintage: body.vintage != null ? Number(body.vintage) : null,
+    const updatePayload = {
+      ...(body.name !== undefined && { name: body.name as string }),
+      ...(body.cabinetId !== undefined && { cabinetId: body.cabinetId as string | null }),
+      ...(body.barcode !== undefined && { barcode: body.barcode as string }),
+      ...(body.winery !== undefined && { winery: body.winery as string }),
+      ...(body.region !== undefined && { region: body.region as string }),
+      ...(body.country !== undefined && { country: body.country as string }),
+      ...(body.vintage !== undefined && {
+        vintage: body.vintage != null ? Number(body.vintage) : null,
+      }),
+      ...(body.type !== undefined && body.type !== null && typeof body.type === "string" && {
+        type: body.type.toLowerCase(),
+      }),
+      ...(body.sparkling !== undefined && { sparkling: !!body.sparkling }),
+      ...(typeof body.bottleSize === "string" &&
+        ["half", "standard", "magnum", "large"].includes(body.bottleSize) && {
+          bottleSize: body.bottleSize,
         }),
-        ...(body.type !== undefined && body.type !== null && typeof body.type === "string" && {
-          type: body.type.toLowerCase(),
-        }),
-        ...(body.sparkling !== undefined && { sparkling: !!body.sparkling }),
-        ...(typeof body.bottleSize === "string" &&
-          ["half", "standard", "magnum", "large"].includes(body.bottleSize) && {
-            bottleSize: body.bottleSize,
-          }),
-        ...(body.grapeVariety !== undefined && { grapeVariety: body.grapeVariety as string }),
-        ...(body.userRating !== undefined && {
-          userRating: body.userRating != null ? Number(body.userRating) : null,
-        }),
-        ...(body.imageUrl !== undefined && { imageUrl: body.imageUrl as string }),
-        ...(body.price !== undefined && {
-          price: body.price != null ? Number(body.price) : null,
-        }),
-        ...(body.retailPrice !== undefined && {
-          retailPrice: body.retailPrice != null ? Number(body.retailPrice) : null,
-        }),
-        ...(body.purchaseDate !== undefined && { purchaseDate: body.purchaseDate as string }),
-        ...(body.drinkBy !== undefined && { drinkBy: body.drinkBy as string }),
-        ...(body.notes !== undefined && { notes: body.notes as string }),
-        ...(body.description !== undefined && { description: body.description as string }),
-        ...(body.foodPairings !== undefined && { foodPairings: body.foodPairings as string }),
-        ...(body.alcohol !== undefined && { alcohol: body.alcohol as string }),
-        ...(body.row !== undefined && { row: body.row != null ? Number(body.row) : null }),
-        ...(body.col !== undefined && { col: body.col != null ? Number(body.col) : null }),
-        ...(body.depth !== undefined && { depth: Number(body.depth) }),
-        ...(body.zone !== undefined && { zone: body.zone as string }),
-        ...(body.orientation !== undefined && {
-          orientation:
-            body.orientation === "base" || body.orientation === "neck"
-              ? body.orientation
-              : null,
-        }),
-        ...(body.disposition !== undefined && { disposition: body.disposition as string }),
-        ...(body.drinkWindow !== undefined && { drinkWindow: body.drinkWindow as string }),
-        ...(body.tags !== undefined && { tags: body.tags as string[] }),
-        ...aiUpdates,
-      } as import("@/generated/prisma/client").Prisma.WineUpdateInput,
-    });
+      ...(body.grapeVariety !== undefined && { grapeVariety: body.grapeVariety as string }),
+      ...(body.userRating !== undefined && {
+        userRating: body.userRating != null ? Number(body.userRating) : null,
+      }),
+      ...(body.imageUrl !== undefined && { imageUrl: body.imageUrl as string }),
+      ...(body.price !== undefined && {
+        price: body.price != null ? Number(body.price) : null,
+      }),
+      ...(body.retailPrice !== undefined && {
+        retailPrice: body.retailPrice != null ? Number(body.retailPrice) : null,
+      }),
+      ...(body.purchaseDate !== undefined && { purchaseDate: body.purchaseDate as string }),
+      ...(body.drinkBy !== undefined && { drinkBy: body.drinkBy as string }),
+      ...(body.notes !== undefined && { notes: body.notes as string }),
+      ...(body.description !== undefined && { description: body.description as string }),
+      ...(body.foodPairings !== undefined && { foodPairings: body.foodPairings as string }),
+      ...(body.alcohol !== undefined && { alcohol: body.alcohol as string }),
+      ...(body.row !== undefined && { row: body.row != null ? Number(body.row) : null }),
+      ...(body.col !== undefined && { col: body.col != null ? Number(body.col) : null }),
+      ...(body.depth !== undefined && { depth: Number(body.depth) }),
+      ...(body.zone !== undefined && { zone: body.zone as string }),
+      ...(body.orientation !== undefined && {
+        orientation:
+          body.orientation === "base" || body.orientation === "neck"
+            ? body.orientation
+            : null,
+      }),
+      ...(body.disposition !== undefined && { disposition: body.disposition as string }),
+      ...(body.drinkWindow !== undefined && { drinkWindow: body.drinkWindow as string }),
+      ...(body.tags !== undefined && { tags: body.tags as string[] }),
+      ...aiUpdates,
+    } as import("@/generated/prisma/client").Prisma.WineUpdateInput;
+
+    const updateResult = await runInCabinetTx(
+      locationChanged ? effectiveCabinetId : null,
+      async (tx) => {
+        if (locationChanged && effectiveCabinetId) {
+          const liveCabinet = await tx.cabinet.findFirst({
+            where: { id: effectiveCabinetId, userId: user.id },
+          });
+          if (changingCabinet && !liveCabinet) {
+            return {
+              ok: false as const,
+              status: 403,
+              error: "Cabinet not found or not owned by you.",
+            };
+          }
+          if (liveCabinet) {
+            const check = await checkSlotPlacementAvailable(tx, user.id, liveCabinet, {
+              row: mergedRow,
+              col: mergedCol,
+              depth: mergedDepth,
+              excludeWineId: id,
+              checkFit: false,
+            });
+            if (!check.ok) {
+              return {
+                ok: false as const,
+                status: check.code === "OUT_OF_BOUNDS" ? 400 : 409,
+                code: check.code,
+                error: check.error,
+              };
+            }
+          }
+        }
+
+        const updated = await tx.wine.update({
+          where: { id },
+          data: updatePayload,
+        });
+        return { ok: true as const, wine: updated };
+      }
+    );
+
+    if (!updateResult.ok) {
+      return apiError(updateResult.error, updateResult.status, {
+        ...(updateResult.code && { code: updateResult.code }),
+      });
+    }
+
+    const wine = updateResult.wine;
 
     // Copy shared wine-level metadata onto the user's other bottles of the
     // same wine, exactly as the updateWine server action does.

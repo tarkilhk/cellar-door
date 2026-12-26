@@ -7,7 +7,7 @@ const state = vi.hoisted(() => ({
   cabinets: [] as Array<Record<string, unknown>>,
   wines: [] as Array<Record<string, unknown>>,
   history: [] as Array<Record<string, unknown>>,
-  idempotency: new Map<string, { statusCode: number; response: unknown }>(),
+  idempotency: new Map<string, { statusCode: number; response: unknown; requestHash?: string }>(),
   keys: new Map<string, Record<string, unknown>>(),
   idSeq: 1,
 }));
@@ -34,10 +34,23 @@ vi.mock("@/lib/db", () => {
         const k = where.userId_key_method_path;
         return state.idempotency.get(`${k.userId}:${k.key}:${k.method}:${k.path}`) ?? null;
       }),
-      upsert: vi.fn(async ({ create }: { create: { userId: string; key: string; method: string; path: string; statusCode: number; response: unknown } }) => {
+      create: vi.fn(async ({ data }: { data: { userId: string; key: string; method: string; path: string; requestHash?: string; statusCode: number; response: unknown } }) => {
+        const mapKey = `${data.userId}:${data.key}:${data.method}:${data.path}`;
+        if (state.idempotency.has(mapKey)) {
+          throw Object.assign(new Error("Unique constraint"), { code: "P2002" });
+        }
+        state.idempotency.set(mapKey, {
+          statusCode: data.statusCode,
+          response: data.response,
+          requestHash: data.requestHash ?? "",
+        });
+        return data;
+      }),
+      upsert: vi.fn(async ({ create }: { create: { userId: string; key: string; method: string; path: string; requestHash?: string; statusCode: number; response: unknown } }) => {
         state.idempotency.set(`${create.userId}:${create.key}:${create.method}:${create.path}`, {
           statusCode: create.statusCode,
           response: create.response,
+          requestHash: create.requestHash ?? "",
         });
         return create;
       }),
@@ -129,6 +142,20 @@ vi.mock("@/lib/db", () => {
       delete: vi.fn(async ({ where }: { where: { id: string } }) => {
         state.wines = state.wines.filter((x) => x.id !== where.id);
         return {};
+      }),
+      deleteMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+        const before = state.wines.length;
+        state.wines = state.wines.filter((w) => {
+          const match =
+            (where.id === undefined || w.id === where.id) &&
+            (where.userId === undefined || w.userId === where.userId) &&
+            (where.cabinetId === undefined || w.cabinetId === where.cabinetId) &&
+            (where.row === undefined || w.row === where.row) &&
+            (where.col === undefined || w.col === where.col) &&
+            (where.depth === undefined || w.depth === where.depth);
+          return !match;
+        });
+        return { count: before - state.wines.length };
       }),
     },
     wineHistory: {
@@ -442,5 +469,60 @@ describe("Native MCP Server (Issue #2)", () => {
     });
     expect(retryConsume.body.result.structuredContent.replayed).toBe(true);
     expect(state.history).toHaveLength(1);
+  });
+
+  it("rejects malformed dryRun strings, unknown keys, incomplete locations, idempotency payload mismatch, and consume depth mismatch (#7, #10, #23)", async () => {
+    // #7: string dryRun must be rejected before any write
+    const badDryRun = await rpc("cd_mcp_full", "tools/call", {
+      name: "cellar_update_section",
+      arguments: { sectionId: "sec_1", name: "Oops", dryRun: "true" },
+    });
+    expect(badDryRun.body.result.isError).toBe(true);
+    expect(badDryRun.body.result.structuredContent.code).toBe("INVALID_ARGUMENTS");
+    expect(state.cabinets[0].name).toBe("Lower 1–3");
+
+    // #7: unknown parameter sectionId instead of cabinetId must be rejected
+    const unknownKey = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_store_bottle",
+      arguments: { name: "Test Cab", sectionId: "sec_1", row: 1, col: 0 },
+    });
+    expect(unknownKey.body.result.isError).toBe(true);
+    expect(unknownKey.body.result.structuredContent.code).toBe("INVALID_ARGUMENTS");
+    expect(state.wines).toHaveLength(3);
+
+    // #7: row/col without cabinetId must be rejected instead of silently unplaced
+    const missingCab = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_store_bottle",
+      arguments: { name: "Test Cab", row: 1, col: 0 },
+    });
+    expect(missingCab.body.result.isError).toBe(true);
+    expect(missingCab.body.result.structuredContent.code).toBe("INVALID_ARGUMENTS");
+    expect(state.wines).toHaveLength(3);
+
+    // #10: reusing an idempotencyKey with a different payload returns IDEMPOTENCY_CONFLICT
+    const firstStore = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_store_bottle",
+      arguments: { name: "First Wine", idempotencyKey: "store-k1" },
+    });
+    expect(firstStore.body.result.isError).toBeFalsy();
+    const mismatchStore = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_store_bottle",
+      arguments: { name: "Different Wine", idempotencyKey: "store-k1" },
+    });
+    expect(mismatchStore.body.result.isError).toBe(true);
+    expect(mismatchStore.body.result.structuredContent.code).toBe("IDEMPOTENCY_CONFLICT");
+
+    // #23: consume rejects expectedCurrentLocation.depth mismatch without deleting or writing history
+    const staleDepth = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_consume_bottle",
+      arguments: {
+        bottleId: "b_rioja_std",
+        expectedCurrentLocation: { cabinetId: "sec_1", row: 0, col: 3, depth: 1 },
+      },
+    });
+    expect(staleDepth.body.result.isError).toBe(true);
+    expect(staleDepth.body.result.structuredContent.code).toBe("STALE_STATE");
+    expect(state.wines.some((w) => w.id === "b_rioja_std")).toBe(true);
+    expect(state.history).toHaveLength(0);
   });
 });

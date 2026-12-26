@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Grid3X3, Archive, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Stepper } from "./stepper";
 import { CASE_SIZES, BOTTLE_SIZE_SHORT } from "@/types/constants";
@@ -265,13 +266,15 @@ export function RowConfigPopover({
                   Shelf name (optional)
                 </label>
                 {rowConfig?.label && (
-                  <button
+                  <Button
                     type="button"
-                    className="text-[11px] text-muted-foreground hover:text-foreground underline"
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-1.5 text-[11px] text-muted-foreground"
                     onClick={() => onUpdateRowConfig({ label: "" })}
                   >
                     Clear
-                  </button>
+                  </Button>
                 )}
               </div>
               <Input
@@ -399,13 +402,24 @@ export function RowConfigPopover({
                             key={dir}
                             type="button"
                             className={cn(
-                              "h-6 px-2 text-xs border rounded transition-colors",
+                              "h-7 px-2 text-xs border rounded transition-colors flex items-center justify-center gap-1.5",
                               leftOrientation === dir
-                                ? "bg-primary text-primary-foreground border-primary"
-                                : "hover:bg-muted text-muted-foreground"
+                                ? dir === "base"
+                                  ? "bg-primary/15 text-foreground border-primary font-medium"
+                                  : "bg-amber-500/15 text-foreground border-amber-500 font-medium"
+                                : "hover:bg-muted text-muted-foreground border-border"
                             )}
                             onClick={() => onUpdateRowConfig({ leftOrientation: dir })}
                           >
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                "inline-block h-2 w-2 rounded-full shrink-0",
+                                dir === "base"
+                                  ? "bg-primary"
+                                  : "border border-amber-500 bg-amber-500/40"
+                              )}
+                            />
                             {dir === "base" ? "Base (B-N-B…)" : "Neck (N-B-N…)"}
                           </button>
                         ))}

@@ -219,6 +219,7 @@ export function WineDetailDialog({
         {editing ? (
           <InlineEditForm
             wine={wine}
+            cellarWines={cellarWines}
             cabinets={cabinets}
             walls={walls}
             allTags={allTags}
@@ -845,6 +846,7 @@ function DetailView({
 
 function InlineEditForm({
   wine,
+  cellarWines = [],
   cabinets,
   walls,
   allTags,
@@ -852,6 +854,7 @@ function InlineEditForm({
   onCancel,
 }: {
   wine: Wine;
+  cellarWines?: Wine[];
   cabinets: Cabinet[];
   walls: Wall[];
   allTags: string[];
@@ -895,6 +898,20 @@ function InlineEditForm({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
+    const selectedCab = cabinets.find((c) => c.id === cabinetId);
+    const parsedRow = cabinetId && row !== "" ? parseInt(row, 10) : null;
+    const isBulkRow =
+      selectedCab != null &&
+      parsedRow != null &&
+      selectedCab.storageRows?.some((sr) => sr.row === parsedRow);
+    const resolvedCol =
+      !cabinetId || parsedRow === null
+        ? null
+        : isBulkRow
+          ? 0
+          : col !== ""
+            ? parseInt(col, 10)
+            : null;
     setSaving(true);
     try {
       await onSave({
@@ -912,10 +929,11 @@ function InlineEditForm({
         retailPrice: retailPrice ? parseFloat(retailPrice) : null,
         alcohol: alcohol.trim(),
         cabinetId: cabinetId || null,
-        row: cabinetId && row !== "" ? parseInt(row, 10) : null,
-        col: cabinetId && col !== "" ? parseInt(col, 10) : null,
+        row: parsedRow,
+        col: resolvedCol,
+        ...(isBulkRow ? { depth: 0 } : {}),
         orientation:
-          orientation === "base" || orientation === "neck"
+          !isBulkRow && (orientation === "base" || orientation === "neck")
             ? (orientation as BottleOrientation)
             : null,
         notes: notes.trim(),
@@ -926,6 +944,8 @@ function InlineEditForm({
         tags,
         tastingNotes: tastingNotes.trim(),
       });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save wine");
     } finally {
       setSaving(false);
     }
@@ -1195,6 +1215,24 @@ function InlineEditForm({
             parsedRow != null && !selectedShelf?.isBulk
               ? getRowCols(selectedCab, parsedRow)
               : 0;
+          const occupiedCols = new Set<number>();
+          if (parsedRow != null && rowCols > 0) {
+            const targetDepth =
+              selectedCab.id === wine.cabinetId && parsedRow === wine.row
+                ? (wine.depth ?? 0)
+                : 0;
+            for (const other of cellarWines) {
+              if (
+                other.id !== wine.id &&
+                other.cabinetId === selectedCab.id &&
+                other.row === parsedRow &&
+                other.col != null &&
+                (other.depth ?? 0) === targetDepth
+              ) {
+                occupiedCols.add(other.col);
+              }
+            }
+          }
           return (
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               <div className="grid gap-2">
@@ -1231,11 +1269,15 @@ function InlineEditForm({
                     className="h-9 rounded-md border border-input bg-background px-2 text-sm"
                   >
                     <option value="">Select…</option>
-                    {Array.from({ length: rowCols }, (_, c) => (
-                      <option key={c} value={String(c)}>
-                        Position {c + 1}
-                      </option>
-                    ))}
+                    {Array.from({ length: rowCols }, (_, c) => {
+                      const isOccupied = occupiedCols.has(c);
+                      return (
+                        <option key={c} value={String(c)} disabled={isOccupied}>
+                          Position {c + 1}
+                          {isOccupied ? " (Occupied)" : ""}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
               )}

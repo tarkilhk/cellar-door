@@ -533,8 +533,8 @@ interface UnfiledPickerProps {
   unfiledWines: Wine[];
   unfiledCabinetId: string;
   setUnfiledCabinetId: (v: string) => void;
-  pendingSlot?: { cabinetId: string; row: number; col: number } | null;
-  onPlaceWine?: (wineId: string, cabinetId: string, row?: number, col?: number) => void;
+  pendingSlot?: { cabinetId: string; row: number; col: number; depth?: number } | null;
+  onPlaceWine?: (wineId: string, cabinetId: string, row?: number, col?: number, depth?: number) => void;
   onBack: () => void;
   onClose: () => void;
 }
@@ -557,7 +557,7 @@ export function UnfiledPicker({
           cabinetId: pendingSlot.cabinetId,
           row: pendingSlot.row,
           col: pendingSlot.col,
-          depth: 0,
+          depth: pendingSlot.depth ?? 0,
           orientation: null,
         },
         orderedCabinets,
@@ -608,7 +608,13 @@ export function UnfiledPicker({
               onClick={() => {
                 const targetCabinet = unfiledCabinetId || (cabinets.length > 0 ? cabinets[0].id : "");
                 if (targetCabinet && onPlaceWine) {
-                  onPlaceWine(wine.id, targetCabinet, pendingSlot?.row, pendingSlot?.col);
+                  onPlaceWine(
+                    wine.id,
+                    targetCabinet,
+                    pendingSlot?.row,
+                    pendingSlot?.col,
+                    pendingSlot?.depth
+                  );
                   onClose();
                 }
               }}

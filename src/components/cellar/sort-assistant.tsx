@@ -12,7 +12,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { describeWineLocation } from "@/lib/cellar/layout";
+import { describeWineLocation, getRowCols } from "@/lib/cellar/layout";
 import type { Wine, Cabinet, Wall } from "@/types/wine";
 import type { HighlightSlot } from "@/components/cellar/cabinet-grid-types";
 import {
@@ -33,8 +33,9 @@ interface SortAssistantProps {
   walls: Wall[];
   /** Current wall — scope defaults to "this wall". */
   selectedWallId: string | null;
-  /** Apply one move: dest=null means set the bottle aside (unfile). */
-  onApplyMove: (wineId: string, dest: SlotPos | null) => Promise<void>;
+  /** Apply one move: dest=null means set the bottle aside (unfile).
+   *  Return false when the user cancels a confirmation prompt so the step does not advance. */
+  onApplyMove: (wineId: string, dest: SlotPos | null) => Promise<boolean | void>;
   /** Persistently glow a source bottle + destination empty slot. */
   onHighlight: (wineId: string | null, slot: HighlightSlot | null) => void;
   onClearHighlight: () => void;
@@ -105,7 +106,7 @@ function PlanPreview({
                   {storageRows.has(r) ? (
                     <div className="h-2.5 flex-1 rounded-sm bg-muted/60" />
                   ) : (
-                    Array.from({ length: cab.cols }, (_, col) => {
+                    Array.from({ length: getRowCols(cab, r) }, (_, col) => {
                       const k = `${cab.id}:${r}:${col}`;
                       const wid = finalAt.get(k);
                       const w = wid ? wineById.get(wid) : undefined;
@@ -277,7 +278,8 @@ export function SortAssistant({
     const move = runPlan.moves[stepIndex];
     setApplying(true);
     try {
-      await onApplyMove(move.wineId, move.to === "table" ? null : move.to);
+      const applied = await onApplyMove(move.wineId, move.to === "table" ? null : move.to);
+      if (applied === false) return;
       const next = stepIndex + 1;
       if (next >= runPlan.moves.length) {
         onClearHighlight();
@@ -297,7 +299,8 @@ export function SortAssistant({
     const move = runPlan.moves[stepIndex];
     setApplying(true);
     try {
-      await onApplyMove(move.wineId, null);
+      const applied = await onApplyMove(move.wineId, null);
+      if (applied === false) return;
       const next = stepIndex + 1;
       if (next >= runPlan.moves.length) {
         onClearHighlight();
@@ -317,7 +320,8 @@ export function SortAssistant({
     setApplying(true);
     try {
       // Invert the previous move: send the bottle back where it came from.
-      await onApplyMove(move.wineId, move.from === "table" ? null : move.from);
+      const applied = await onApplyMove(move.wineId, move.from === "table" ? null : move.from);
+      if (applied === false) return;
       setStepIndex(prev);
     } finally {
       setApplying(false);

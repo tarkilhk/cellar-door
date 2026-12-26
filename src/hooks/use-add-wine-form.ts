@@ -49,7 +49,7 @@ export interface WineFormState {
 export interface UseAddWineFormOptions {
   cabinets: Cabinet[];
   onAdd: (wine: NewWineInput) => void | Promise<void>;
-  pendingSlot?: { cabinetId: string; row: number; col: number } | null;
+  pendingSlot?: { cabinetId: string; row: number; col: number; depth?: number } | null;
   controlledOpen?: boolean;
   controlledOnOpenChange?: (open: boolean) => void;
 }

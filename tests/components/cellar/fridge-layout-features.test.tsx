@@ -1,8 +1,10 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, fireEvent } from "@testing-library/react";
 import { ViewModeGrid } from "@/components/cellar/view-mode-grid";
+import { DepthSideView } from "@/components/cellar/depth-side-view";
 import { DragDropProvider } from "@/components/cellar/drag-drop-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { filterUnfiledWines } from "@/lib/cellar-utils";
 import type { Cabinet, Wall, Wine } from "@/types/wine";
 
 function makeWall(overrides: Partial<Wall> = {}): Wall {
@@ -164,5 +166,88 @@ describe("Fridge layout features (Issues #3, #4, #5, #6)", () => {
     const emptyNeck = container.querySelector('[data-expected-orientation="neck"]');
     expect(emptyBase).toBeTruthy();
     expect(emptyNeck).toBeTruthy();
+  });
+
+  it("preserves saved section sortOrder across zones and unassigned sections (#21) and dims filtered bottles instead of showing them empty (#19)", () => {
+    const wall = makeWall();
+    // Saved order puts Lower first, an Unassigned section in the middle, and Upper last.
+    const cabinets = [
+      makeCabinet({ id: "c-lower", zoneId: "z-lower", name: "Lower First", rows: 1, cols: 2, sortOrder: 0 }),
+      makeCabinet({ id: "c-mid", zoneId: null, name: "Middle Rack", rows: 1, cols: 2, sortOrder: 1 }),
+      makeCabinet({ id: "c-upper", zoneId: "z-upper", name: "Upper Last", rows: 1, cols: 2, sortOrder: 2 }),
+    ];
+    const wines = [
+      makeWine({ id: "w-red", cabinetId: "c-lower", row: 0, col: 0, type: "red", name: "Latour" }),
+      makeWine({ id: "w-white", cabinetId: "c-upper", row: 0, col: 0, type: "white", name: "Montrachet" }),
+    ];
+
+    const { container } = render(
+      <TooltipProvider>
+        <DragDropProvider>
+          <ViewModeGrid
+            wallCabinets={cabinets}
+            selectedWall={wall}
+            walls={[wall]}
+            cabinets={cabinets}
+            displayWines={wines}
+            matchedWineIds={new Set(["w-red"])}
+            moveMode={false}
+            highlightedWineId={null}
+            allTags={[]}
+            onWineClick={vi.fn()}
+            onWineLongPress={vi.fn()}
+            onWineDrop={vi.fn()}
+            onSlotClick={vi.fn()}
+            onDepthSlotClick={vi.fn()}
+            onBulkZoneClick={vi.fn()}
+            onEnterEditMode={vi.fn()}
+            onWallChanges={vi.fn().mockResolvedValue(undefined)}
+            onWallsChanged={vi.fn().mockResolvedValue(undefined)}
+            onAddWine={vi.fn().mockResolvedValue(undefined)}
+          />
+        </DragDropProvider>
+      </TooltipProvider>
+    );
+
+    // #21: DOM order matches saved sortOrder (Lower First -> Middle Rack -> Upper Last)
+    const cabIds = Array.from(container.querySelectorAll('[id^="cabinet-"]')).map((el) => el.id);
+    expect(cabIds).toEqual(["cabinet-c-lower", "cabinet-c-mid", "cabinet-c-upper"]);
+
+    // #19: Overall wall total still reports both real bottles (2/6), and non-matching bottle is dimmed, not empty
+    expect(screen.getByText(/Overall:\s*2\/6/i)).toBeInTheDocument();
+    const dimmed = container.querySelectorAll('[data-dimmed="true"]');
+    expect(dimmed).toHaveLength(1);
+    expect(dimmed[0].getAttribute("aria-label")).toContain("Montrachet");
+  });
+
+  it("passes selected depth index when clicking Back slot in DepthSideView (#12) and excludes bulk-bin bottles from unfiled (#13)", () => {
+    const onEmpty = vi.fn();
+    const frontWine = makeWine({ id: "w-front", cabinetId: "c1", row: 0, col: 0, depth: 0, name: "Front Bottle" });
+    render(
+      <DepthSideView
+        open
+        onOpenChange={vi.fn()}
+        row={0}
+        col={0}
+        depth={2}
+        wines={[frontWine]}
+        sectionName="Deep Rack"
+        onEmptySlotClick={onEmpty}
+      />
+    );
+    fireEvent.click(screen.getByText("Tap to add wine"));
+    expect(onEmpty).toHaveBeenCalledWith(1);
+
+    // #13: bulk-row wine with col: null must NOT be treated as unfiled
+    const bulkCab = makeCabinet({
+      id: "c-bulk",
+      rows: 2,
+      cols: 4,
+      storageRows: [{ row: 1, name: "Bottom Bin", type: "bulk", capacity: 12 }],
+    });
+    const bulkBottle = makeWine({ id: "w-bulk", cabinetId: "c-bulk", row: 1, col: null });
+    const realUnfiled = makeWine({ id: "w-unfiled", cabinetId: null, row: null, col: null });
+    const unfiled = filterUnfiledWines([bulkBottle, realUnfiled], [bulkCab]);
+    expect(unfiled.map((w) => w.id)).toEqual(["w-unfiled"]);
   });
 });

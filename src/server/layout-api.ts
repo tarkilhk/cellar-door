@@ -16,6 +16,12 @@
 
 import { prisma } from "@/lib/db";
 import type { Prisma } from "@/generated/prisma/client";
+import { lockCabinetForUpdate } from "@/server/wine-shared";
+import {
+  checkIdempotencyReplay,
+  isUniqueConstraintError,
+  recordIdempotencyInTx,
+} from "@/server/idempotency";
 import type {
   BottleOrientation,
   BottleSize,
@@ -60,6 +66,84 @@ export const LAYOUT_CAPABILITIES = {
   optimisticConcurrency: true,
   idempotency: true,
 } as const;
+
+export interface IdempotencySpec {
+  key: string;
+  method: string;
+  path: string;
+  requestHash: string;
+}
+
+/**
+ * Strictly parse `If-Match` header and/or `expectedRevision` body field (Issue #18).
+ * Accepts optional weak prefix `W/` and optional quotes around a positive integer,
+ * rejects malformed values, and rejects header/body disagreement with 400.
+ */
+export function parseExpectedRevisionInput(
+  ifMatchHeader: string | null,
+  bodyExpectedRevision?: unknown
+): { ok: true; revision: number | undefined } | { ok: false; error: string } {
+  let headerRev: number | undefined;
+  if (ifMatchHeader !== null) {
+    const trimmed = ifMatchHeader.trim();
+    const m = /^(?:W\/)?"?(\d+)"?$/.exec(trimmed);
+    if (!m) {
+      return {
+        ok: false,
+        error: `Invalid If-Match header '${ifMatchHeader}'. Expected an integer revision (e.g. "3" or W/"3").`,
+      };
+    }
+    headerRev = Number(m[1]);
+    if (!Number.isSafeInteger(headerRev)) {
+      return { ok: false, error: `Invalid If-Match revision '${ifMatchHeader}'.` };
+    }
+  }
+
+  let bodyRev: number | undefined;
+  if (bodyExpectedRevision !== undefined) {
+    if (
+      typeof bodyExpectedRevision !== "number" ||
+      !Number.isInteger(bodyExpectedRevision) ||
+      bodyExpectedRevision < 0
+    ) {
+      return {
+        ok: false,
+        error: "Field 'expectedRevision' must be a non-negative integer.",
+      };
+    }
+    bodyRev = bodyExpectedRevision;
+  }
+
+  if (headerRev !== undefined && bodyRev !== undefined && headerRev !== bodyRev) {
+    return {
+      ok: false,
+      error: `Conflicting revisions: If-Match header (${headerRev}) does not match body expectedRevision (${bodyRev}).`,
+    };
+  }
+
+  return { ok: true, revision: bodyRev ?? headerRev };
+}
+
+class LayoutTxAbort extends Error {
+  constructor(public readonly result: LayoutOpResult<never>) {
+    super(result.ok ? "" : result.error);
+  }
+}
+
+async function lockWallForUpdate(
+  tx: { $queryRaw?: unknown },
+  wallId: string
+): Promise<void> {
+  if (typeof tx.$queryRaw === "function") {
+    try {
+      await (tx.$queryRaw as (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>)`
+        SELECT id FROM "Wall" WHERE id = ${wallId} FOR UPDATE
+      `;
+    } catch {
+      // Ignore if mock/non-PG driver does not support FOR UPDATE
+    }
+  }
+}
 
 export type LayoutOpResult<T> =
   | { ok: true; status: number; data: T }
@@ -166,6 +250,182 @@ export interface InspectLayoutOptions {
   includeSlots?: boolean;
 }
 
+function serializeWallView(
+  wall: Wall,
+  wallCabsInput: Cabinet[],
+  wallWines: ReturnType<typeof toLightWine>[],
+  includeSlots: boolean
+) {
+  const wallCabs = wallCabsInput
+    .slice()
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+  const winesByCabinet = new Map<string, ReturnType<typeof toLightWine>[]>();
+  for (const w of wallWines) {
+    if (!w.cabinetId) continue;
+    const arr = winesByCabinet.get(w.cabinetId) ?? [];
+    arr.push(w);
+    winesByCabinet.set(w.cabinetId, arr);
+  }
+  const totals = calcWallTotals(wall, wallCabs, wallWines as unknown as Wine[]);
+  const shelfMap = buildWallShelfMap(wallCabs, wall);
+
+  const sections = wallCabs.map((cab) => {
+    const cabWines = winesByCabinet.get(cab.id) ?? [];
+    const capacity = calcCabinetCapacity(cab);
+    const storageRowMap = new Map<number, StorageRow>();
+    for (const sr of cab.storageRows) storageRowMap.set(sr.row, sr);
+
+    const shelves = Array.from({ length: cab.rows }, (_, r) => {
+      const desc = shelfMap.get(`${cab.id}:${r}`)!;
+      const sr = storageRowMap.get(r);
+      const rowWines = cabWines.filter((w) => w.row === r);
+      const fitByBottleSize = Object.fromEntries(
+        BOTTLE_SIZE_ORDER.map((sz) => [
+          sz,
+          evaluateBottleFit(sz, {
+            isBulk: !!sr,
+            maxSize: desc.maxSize,
+            maxSizeExplicit: desc.maxSizeExplicit,
+          }),
+        ])
+      );
+
+      if (sr) {
+        return {
+          rowIndex: r,
+          shelfNumber: desc.shelfNumber,
+          storageType: "bulk" as const,
+          name: sr.name,
+          boxes: sr.boxes ?? [],
+          capacity: sr.capacity,
+          occupied: rowWines.length,
+          available: Math.max(0, sr.capacity - rowWines.length),
+          fitByBottleSize,
+          bottles: rowWines.map((w) => ({
+            id: w.id,
+            name: w.name,
+            winery: w.winery,
+            vintage: w.vintage,
+            bottleSize: w.bottleSize,
+          })),
+        };
+      }
+
+      const rowCols = getRowCols(cab, r);
+      const rowDepth = getRowDepth(cab, r);
+      const rowCap = rowCols * rowDepth;
+      const slotIndex = new Map<string, ReturnType<typeof toLightWine>>();
+      for (const w of rowWines) {
+        if (w.col != null) slotIndex.set(`${w.col}:${w.depth}`, w);
+      }
+
+      const slots = includeSlots
+        ? Array.from({ length: rowCols }, (_, c) =>
+            Array.from({ length: rowDepth }, (_, d) => {
+              const bottle = slotIndex.get(`${c}:${d}`) ?? null;
+              const expectedOrientation = getExpectedOrientation(cab, r, c);
+              const eff = bottle
+                ? getEffectiveOrientation(bottle, cab)
+                : { orientation: null, isOverride: false };
+              return {
+                position: c + 1,
+                col: c,
+                depth: d,
+                depthLabel:
+                  rowDepth >= 2
+                    ? d === 0
+                      ? "front"
+                      : d === rowDepth - 1
+                        ? "back"
+                        : `depth-${d + 1}`
+                    : "front",
+                occupied: !!bottle,
+                expectedOrientation,
+                bottle: bottle
+                  ? {
+                      id: bottle.id,
+                      name: bottle.name,
+                      winery: bottle.winery,
+                      vintage: bottle.vintage,
+                      bottleSize: bottle.bottleSize,
+                      orientation: eff.orientation,
+                      orientationOverride: eff.isOverride,
+                    }
+                  : null,
+              };
+            })
+          ).flat()
+        : undefined;
+
+      return {
+        rowIndex: r,
+        shelfNumber: desc.shelfNumber,
+        storageType: "slots" as const,
+        label: desc.label ?? null,
+        layer: desc.layer ?? null,
+        stackedWithPrev:
+          cab.rowConfigs?.find((rc) => rc.row === r)?.stackedWithPrev === true,
+        cols: rowCols,
+        depth: rowDepth,
+        maxSize: desc.maxSize,
+        maxSizeExplicit: desc.maxSizeExplicit,
+        interleaved: desc.interleaved,
+        leftOrientation: desc.leftOrientation,
+        capacity: rowCap,
+        occupied: rowWines.length,
+        available: Math.max(0, rowCap - rowWines.length),
+        fitByBottleSize,
+        ...(includeSlots ? { slots } : {}),
+      };
+    });
+
+    return {
+      id: cab.id,
+      wallId: cab.wallId,
+      zoneId: cab.zoneId ?? null,
+      zoneName: wall.zones?.find((z) => z.id === cab.zoneId)?.name ?? null,
+      name: cab.name,
+      sortOrder: cab.sortOrder,
+      rows: cab.rows,
+      cols: cab.cols,
+      depth: cab.depth,
+      revision: cab.revision ?? 1,
+      capacity,
+      occupied: cabWines.length,
+      available: Math.max(0, capacity - cabWines.length),
+      shelves,
+    };
+  });
+
+  return {
+    id: wall.id,
+    name: wall.name,
+    location: wall.location,
+    sortOrder: wall.sortOrder,
+    layoutMode: wall.layoutMode ?? "grid",
+    revision: wall.revision ?? 1,
+    totals: {
+      occupied: totals.occupied,
+      capacity: totals.capacity,
+      available: totals.available,
+    },
+    zones: totals.zones.map((z) => ({
+      id: z.zone.id,
+      name: z.zone.name,
+      targetTemp: z.zone.targetTemp ?? null,
+      tempUnit: z.zone.tempUnit ?? "C",
+      targetSource: "manual" as const,
+      sortOrder: z.zone.sortOrder,
+      occupied: z.occupied,
+      capacity: z.capacity,
+      available: z.available,
+      sectionIds: z.cabinets.map((c) => c.id),
+    })),
+    unassignedSectionIds: totals.unassigned.cabinets.map((c) => c.id),
+    sections,
+  };
+}
+
 export async function inspectLayout(
   userId: string,
   options: InspectLayoutOptions = {}
@@ -202,178 +462,11 @@ export async function inspectLayout(
   const cabinets = rawCabinets.map(toDomainCabinet);
   const wines = rawWines.map(toLightWine);
 
-  const winesByCabinet = new Map<string, ReturnType<typeof toLightWine>[]>();
-  for (const w of wines) {
-    if (!w.cabinetId) continue;
-    const arr = winesByCabinet.get(w.cabinetId) ?? [];
-    arr.push(w);
-    winesByCabinet.set(w.cabinetId, arr);
-  }
-
   const serializedWalls = walls.map((wall) => {
-    const wallCabs = cabinets
-      .filter((c) => c.wallId === wall.id)
-      .sort((a, b) => a.sortOrder - b.sortOrder);
-    const wallWines = wallCabs.flatMap((c) => winesByCabinet.get(c.id) ?? []);
-    const totals = calcWallTotals(wall, wallCabs, wallWines as unknown as Wine[]);
-    const shelfMap = buildWallShelfMap(wallCabs, wall);
-
-    const sections = wallCabs.map((cab) => {
-      const cabWines = winesByCabinet.get(cab.id) ?? [];
-      const capacity = calcCabinetCapacity(cab);
-      const storageRowMap = new Map<number, StorageRow>();
-      for (const sr of cab.storageRows) storageRowMap.set(sr.row, sr);
-
-      const shelves = Array.from({ length: cab.rows }, (_, r) => {
-        const desc = shelfMap.get(`${cab.id}:${r}`)!;
-        const sr = storageRowMap.get(r);
-        const rowWines = cabWines.filter((w) => w.row === r);
-        const fitByBottleSize = Object.fromEntries(
-          BOTTLE_SIZE_ORDER.map((sz) => [
-            sz,
-            evaluateBottleFit(sz, {
-              isBulk: !!sr,
-              maxSize: desc.maxSize,
-              maxSizeExplicit: desc.maxSizeExplicit,
-            }),
-          ])
-        );
-
-        if (sr) {
-          // Bulk bin: report capacity without inventing numbered slot positions.
-          return {
-            rowIndex: r,
-            shelfNumber: desc.shelfNumber,
-            storageType: "bulk" as const,
-            name: sr.name,
-            boxes: sr.boxes ?? [],
-            capacity: sr.capacity,
-            occupied: rowWines.length,
-            available: Math.max(0, sr.capacity - rowWines.length),
-            fitByBottleSize,
-            bottles: rowWines.map((w) => ({
-              id: w.id,
-              name: w.name,
-              winery: w.winery,
-              vintage: w.vintage,
-              bottleSize: w.bottleSize,
-            })),
-          };
-        }
-
-        const rowCols = getRowCols(cab, r);
-        const rowDepth = getRowDepth(cab, r);
-        const rowCap = rowCols * rowDepth;
-        const slotIndex = new Map<string, ReturnType<typeof toLightWine>>();
-        for (const w of rowWines) {
-          if (w.col != null) slotIndex.set(`${w.col}:${w.depth}`, w);
-        }
-
-        const slots = includeSlots
-          ? Array.from({ length: rowCols }, (_, c) =>
-              Array.from({ length: rowDepth }, (_, d) => {
-                const bottle = slotIndex.get(`${c}:${d}`) ?? null;
-                const expectedOrientation = getExpectedOrientation(cab, r, c);
-                const eff = bottle
-                  ? getEffectiveOrientation(bottle, cab)
-                  : { orientation: null, isOverride: false };
-                return {
-                  position: c + 1,
-                  col: c,
-                  depth: d,
-                  depthLabel:
-                    rowDepth >= 2
-                      ? d === 0
-                        ? "front"
-                        : d === rowDepth - 1
-                          ? "back"
-                          : `depth-${d + 1}`
-                      : "front",
-                  occupied: !!bottle,
-                  expectedOrientation,
-                  bottle: bottle
-                    ? {
-                        id: bottle.id,
-                        name: bottle.name,
-                        winery: bottle.winery,
-                        vintage: bottle.vintage,
-                        bottleSize: bottle.bottleSize,
-                        orientation: eff.orientation,
-                        orientationOverride: eff.isOverride,
-                      }
-                    : null,
-                };
-              })
-            ).flat()
-          : undefined;
-
-        return {
-          rowIndex: r,
-          shelfNumber: desc.shelfNumber,
-          storageType: "slots" as const,
-          label: desc.label ?? null,
-          layer: desc.layer ?? null,
-          stackedWithPrev:
-            cab.rowConfigs?.find((rc) => rc.row === r)?.stackedWithPrev === true,
-          cols: rowCols,
-          depth: rowDepth,
-          maxSize: desc.maxSize,
-          maxSizeExplicit: desc.maxSizeExplicit,
-          interleaved: desc.interleaved,
-          leftOrientation: desc.leftOrientation,
-          capacity: rowCap,
-          occupied: rowWines.length,
-          available: Math.max(0, rowCap - rowWines.length),
-          fitByBottleSize,
-          ...(includeSlots ? { slots } : {}),
-        };
-      });
-
-      return {
-        id: cab.id,
-        wallId: cab.wallId,
-        zoneId: cab.zoneId ?? null,
-        zoneName: wall.zones?.find((z) => z.id === cab.zoneId)?.name ?? null,
-        name: cab.name,
-        sortOrder: cab.sortOrder,
-        rows: cab.rows,
-        cols: cab.cols,
-        depth: cab.depth,
-        revision: cab.revision ?? 1,
-        capacity,
-        occupied: cabWines.length,
-        available: Math.max(0, capacity - cabWines.length),
-        shelves,
-      };
-    });
-
-    return {
-      id: wall.id,
-      name: wall.name,
-      location: wall.location,
-      sortOrder: wall.sortOrder,
-      layoutMode: wall.layoutMode ?? "grid",
-      revision: wall.revision ?? 1,
-      totals: {
-        occupied: totals.occupied,
-        capacity: totals.capacity,
-        available: totals.available,
-      },
-      zones: totals.zones.map((z) => ({
-        id: z.zone.id,
-        name: z.zone.name,
-        targetTemp: z.zone.targetTemp ?? null,
-        tempUnit: z.zone.tempUnit ?? "C",
-        targetSource: "manual" as const,
-        sortOrder: z.zone.sortOrder,
-        occupied: z.occupied,
-        capacity: z.capacity,
-        available: z.available,
-        sectionIds: z.cabinets.map((c) => c.id),
-      })),
-      unassignedSectionIds: totals.unassigned.cabinets.map((c) => c.id),
-      sections,
-    };
+    const wallCabs = cabinets.filter((c) => c.wallId === wall.id);
+    const cabIds = new Set(wallCabs.map((c) => c.id));
+    const wallWines = wines.filter((w) => w.cabinetId && cabIds.has(w.cabinetId));
+    return serializeWallView(wall, wallCabs, wallWines, includeSlots);
   });
 
   const totalCapacity = serializedWalls.reduce((s, w) => s + w.totals.capacity, 0);
@@ -471,8 +564,29 @@ function validateStorageRows(
 export async function createWallLayout(
   userId: string,
   input: WallCreatePayload,
-  options: { dryRun?: boolean } = {}
+  options: { dryRun?: boolean; idempotency?: IdempotencySpec } = {}
 ): Promise<LayoutOpResult<unknown>> {
+  if (!options.dryRun && options.idempotency) {
+    const replay = await checkIdempotencyReplay(
+      userId,
+      options.idempotency.key,
+      options.idempotency.method,
+      options.idempotency.path,
+      options.idempotency.requestHash
+    );
+    if (replay.status === "hit") {
+      return { ok: true, status: replay.statusCode, data: replay.body };
+    }
+    if (replay.status === "mismatch") {
+      return {
+        ok: false,
+        status: 409,
+        code: "IDEMPOTENCY_CONFLICT",
+        error: "Idempotency key was already used with a different request payload.",
+      };
+    }
+  }
+
   const name = typeof input.name === "string" ? input.name.trim() : "";
   if (!name) {
     return { ok: false, status: 400, error: "Field 'name' is required." };
@@ -543,48 +657,91 @@ export async function createWallLayout(
     };
   }
 
-  const wall = await prisma.$transaction(async (tx) => {
-    const existingCount = await tx.wall.count({ where: { userId } });
-    const createdWall = await tx.wall.create({
-      data: {
-        userId,
-        name,
-        location: input.location?.trim() || "Home",
-        sortOrder: input.sortOrder ?? existingCount,
-        layoutMode,
-        zones: zones as unknown as Prisma.InputJsonValue,
-      },
-    });
-
-    for (const s of preparedSections) {
-      await tx.cabinet.create({
+  try {
+    const responseData = await prisma.$transaction(async (tx) => {
+      const existingCount = await tx.wall.count({ where: { userId } });
+      const createdWall = await tx.wall.create({
         data: {
           userId,
-          wallId: createdWall.id,
-          zoneId: s.zoneId,
-          name: s.name,
-          rows: s.rows,
-          cols: s.cols,
-          depth: s.depth,
-          storageRows: s.storageRows as unknown as Prisma.InputJsonValue,
-          rowSizes: s.rowSizes as unknown as Prisma.InputJsonValue,
-          rowConfigs: s.rowConfigs as unknown as Prisma.InputJsonValue,
-          sortOrder: s.sortOrder,
+          name,
+          location: input.location?.trim() || "Home",
+          sortOrder: input.sortOrder ?? existingCount,
+          layoutMode,
+          zones: zones as unknown as Prisma.InputJsonValue,
         },
       });
+
+      const createdCabs = [];
+      for (const s of preparedSections) {
+        const cab = await tx.cabinet.create({
+          data: {
+            userId,
+            wallId: createdWall.id,
+            zoneId: s.zoneId,
+            name: s.name,
+            rows: s.rows,
+            cols: s.cols,
+            depth: s.depth,
+            storageRows: s.storageRows as unknown as Prisma.InputJsonValue,
+            rowSizes: s.rowSizes as unknown as Prisma.InputJsonValue,
+            rowConfigs: s.rowConfigs as unknown as Prisma.InputJsonValue,
+            sortOrder: s.sortOrder,
+          },
+        });
+        createdCabs.push(cab);
+      }
+
+      const wallView = serializeWallView(
+        toDomainWall(createdWall),
+        createdCabs.map(toDomainCabinet),
+        [],
+        true
+      );
+      const data = { wall: wallView };
+
+      if (options.idempotency) {
+        await recordIdempotencyInTx(tx, {
+          userId,
+          key: options.idempotency.key,
+          method: options.idempotency.method,
+          path: options.idempotency.path,
+          requestHash: options.idempotency.requestHash,
+          statusCode: 201,
+          body: data,
+        });
+      }
+
+      return data;
+    });
+
+    return {
+      ok: true,
+      status: 201,
+      data: responseData,
+    };
+  } catch (err) {
+    if (options.idempotency && isUniqueConstraintError(err)) {
+      const replay = await checkIdempotencyReplay(
+        userId,
+        options.idempotency.key,
+        options.idempotency.method,
+        options.idempotency.path,
+        options.idempotency.requestHash
+      );
+      if (replay.status === "hit") {
+        return { ok: true, status: replay.statusCode, data: replay.body };
+      }
+      if (replay.status === "mismatch") {
+        return {
+          ok: false,
+          status: 409,
+          code: "IDEMPOTENCY_CONFLICT",
+          error: "Idempotency key was already used with a different request payload.",
+        };
+      }
     }
-
-    return createdWall;
-  });
-
-  const inspected = await inspectLayout(userId, { wallId: wall.id });
-  return {
-    ok: true,
-    status: 201,
-    data: {
-      wall: inspected.walls[0],
-    },
-  };
+    throw err;
+  }
 }
 
 export interface WallUpdatePayload {
@@ -692,10 +849,10 @@ export async function updateWallLayout(
     };
   }
 
-  await prisma.$transaction(async (tx) => {
-    await tx.wall.update({
-      where: { id: wallId },
-      data: {
+  try {
+    await prisma.$transaction(async (tx) => {
+      await lockWallForUpdate(tx, wallId);
+      const wallData = {
         ...(input.name !== undefined && { name: nextName }),
         ...(input.location !== undefined && { location: input.location }),
         ...(input.sortOrder !== undefined && { sortOrder: input.sortOrder }),
@@ -704,30 +861,83 @@ export async function updateWallLayout(
           zones: nextZones as unknown as Prisma.InputJsonValue,
         }),
         revision: { increment: 1 },
-      },
-    });
+      };
 
-    if (input.zones !== undefined) {
-      const validIds = nextZones.map((z) => z.id);
-      await tx.cabinet.updateMany({
-        where: {
-          wallId,
-          userId,
-          zoneId: validIds.length > 0 ? { notIn: validIds } : { not: null },
-        },
-        data: { zoneId: null },
-      });
-    }
+      if (typeof tx.wall.updateMany === "function") {
+        const updated = await tx.wall.updateMany({
+          where: {
+            id: wallId,
+            userId,
+            ...(options.expectedRevision !== undefined
+              ? { revision: options.expectedRevision }
+              : {}),
+          },
+          data: wallData,
+        });
+        if (updated.count === 0) {
+          const live = await tx.wall.findFirst({
+            where: { id: wallId, userId },
+            select: { revision: true },
+          });
+          if (!live) {
+            throw new LayoutTxAbort({ ok: false, status: 404, error: "Wall not found." });
+          }
+          throw new LayoutTxAbort({
+            ok: false,
+            status: 409,
+            code: "REVISION_CONFLICT",
+            error: `Wall revision mismatch: expected ${options.expectedRevision}, current is ${live.revision}. Reload layout before retrying.`,
+            currentRevision: live.revision,
+          });
+        }
+      } else {
+        const live = await tx.wall.findFirst({
+          where: { id: wallId, userId },
+          select: { revision: true },
+        });
+        if (!live) {
+          throw new LayoutTxAbort({ ok: false, status: 404, error: "Wall not found." });
+        }
+        if (
+          options.expectedRevision !== undefined &&
+          live.revision !== options.expectedRevision
+        ) {
+          throw new LayoutTxAbort({
+            ok: false,
+            status: 409,
+            code: "REVISION_CONFLICT",
+            error: `Wall revision mismatch: expected ${options.expectedRevision}, current is ${live.revision}. Reload layout before retrying.`,
+            currentRevision: live.revision,
+          });
+        }
+        await tx.wall.update({ where: { id: wallId }, data: wallData });
+      }
 
-    if (resolvedSectionOrder) {
-      for (let i = 0; i < resolvedSectionOrder.length; i++) {
-        await tx.cabinet.update({
-          where: { id: resolvedSectionOrder[i] },
-          data: { sortOrder: i, revision: { increment: 1 } },
+      if (input.zones !== undefined) {
+        const validIds = nextZones.map((z) => z.id);
+        await tx.cabinet.updateMany({
+          where: {
+            wallId,
+            userId,
+            zoneId: validIds.length > 0 ? { notIn: validIds } : { not: null },
+          },
+          data: { zoneId: null },
         });
       }
-    }
-  });
+
+      if (resolvedSectionOrder) {
+        for (let i = 0; i < resolvedSectionOrder.length; i++) {
+          await tx.cabinet.update({
+            where: { id: resolvedSectionOrder[i] },
+            data: { sortOrder: i, revision: { increment: 1 } },
+          });
+        }
+      }
+    });
+  } catch (err) {
+    if (err instanceof LayoutTxAbort) return err.result;
+    throw err;
+  }
 
   const inspected = await inspectLayout(userId, { wallId });
   return { ok: true, status: 200, data: { wall: inspected.walls[0] } };
@@ -805,24 +1015,136 @@ export async function deleteWallLayout(
     };
   }
 
-  await prisma.$transaction([
-    prisma.cabinet.deleteMany({ where: { wallId, userId } }),
-    prisma.wall.delete({ where: { id: wallId } }),
-  ]);
+  try {
+    const sectionsDeleted = await prisma.$transaction(async (tx) => {
+      await lockWallForUpdate(tx, wallId);
+      const liveWall = await tx.wall.findFirst({
+        where: { id: wallId, userId },
+      });
+      if (!liveWall) {
+        throw new LayoutTxAbort({ ok: false, status: 404, error: "Wall not found." });
+      }
+      if (
+        options.expectedRevision !== undefined &&
+        liveWall.revision !== options.expectedRevision
+      ) {
+        throw new LayoutTxAbort({
+          ok: false,
+          status: 409,
+          code: "REVISION_CONFLICT",
+          error: `Wall revision mismatch: expected ${options.expectedRevision}, current is ${liveWall.revision}.`,
+          currentRevision: liveWall.revision,
+        });
+      }
 
-  return {
-    ok: true,
-    status: 200,
-    data: { deleted: true, wallId, sectionsDeleted: cabs.length },
-  };
+      const liveCabs = await tx.cabinet.findMany({
+        where: { wallId, userId },
+        select: { id: true, name: true },
+        orderBy: { id: "asc" },
+      });
+      for (const cab of liveCabs) {
+        await lockCabinetForUpdate(tx, cab.id);
+      }
+      const liveCabIds = liveCabs.map((c) => c.id);
+      const liveOccupied = liveCabIds.length
+        ? await tx.wine.findMany({
+            where: { userId, cabinetId: { in: liveCabIds } },
+            select: {
+              id: true,
+              name: true,
+              vintage: true,
+              cabinetId: true,
+              row: true,
+              col: true,
+              depth: true,
+            },
+          })
+        : [];
+
+      if (liveOccupied.length > 0) {
+        const affectedBottles: DisplacedBottle[] = liveOccupied.map((w) => ({
+          wineId: w.id,
+          name: w.name,
+          vintage: w.vintage,
+          cabinetId: w.cabinetId!,
+          row: w.row,
+          col: w.col,
+          depth: w.depth,
+          reason: `Bottle is stored in wall '${liveWall.name}'. Move or consume all bottles before deleting storage.`,
+        }));
+        throw new LayoutTxAbort({
+          ok: false,
+          status: 409,
+          code: "OCCUPIED_STORAGE",
+          error: `Cannot delete wall '${liveWall.name}': ${liveOccupied.length} bottle(s) are still stored in it.`,
+          affectedBottles,
+          currentRevision: liveWall.revision,
+        });
+      }
+
+      await tx.cabinet.deleteMany({ where: { wallId, userId } });
+      if (typeof tx.wall.deleteMany === "function") {
+        const del = await tx.wall.deleteMany({
+          where: {
+            id: wallId,
+            userId,
+            ...(options.expectedRevision !== undefined
+              ? { revision: options.expectedRevision }
+              : {}),
+          },
+        });
+        if (del.count === 0) {
+          throw new LayoutTxAbort({
+            ok: false,
+            status: 409,
+            code: "REVISION_CONFLICT",
+            error: "Wall was modified concurrently. Reload layout before retrying.",
+          });
+        }
+      } else {
+        await tx.wall.delete({ where: { id: wallId } });
+      }
+      return liveCabs.length;
+    });
+
+    return {
+      ok: true,
+      status: 200,
+      data: { deleted: true, wallId, sectionsDeleted },
+    };
+  } catch (err) {
+    if (err instanceof LayoutTxAbort) return err.result;
+    throw err;
+  }
 }
 
 export async function createSectionLayout(
   userId: string,
   wallId: string,
   input: SectionCreatePayload,
-  options: { dryRun?: boolean } = {}
+  options: { dryRun?: boolean; idempotency?: IdempotencySpec } = {}
 ): Promise<LayoutOpResult<unknown>> {
+  if (!options.dryRun && options.idempotency) {
+    const replay = await checkIdempotencyReplay(
+      userId,
+      options.idempotency.key,
+      options.idempotency.method,
+      options.idempotency.path,
+      options.idempotency.requestHash
+    );
+    if (replay.status === "hit") {
+      return { ok: true, status: replay.statusCode, data: replay.body };
+    }
+    if (replay.status === "mismatch") {
+      return {
+        ok: false,
+        status: 409,
+        code: "IDEMPOTENCY_CONFLICT",
+        error: "Idempotency key was already used with a different request payload.",
+      };
+    }
+  }
+
   const wall = await prisma.wall.findFirst({ where: { id: wallId, userId } });
   if (!wall) return { ok: false, status: 404, error: "Wall not found." };
 
@@ -859,33 +1181,82 @@ export async function createSectionLayout(
     };
   }
 
-  const existingCount = await prisma.cabinet.count({ where: { wallId, userId } });
-  const created = await prisma.$transaction(async (tx) => {
-    const cab = await tx.cabinet.create({
-      data: {
-        userId,
-        wallId,
-        zoneId: input.zoneId ?? null,
-        name,
-        rows,
-        cols,
-        depth,
-        storageRows: storageRows as unknown as Prisma.InputJsonValue,
-        rowSizes: rowSizes as unknown as Prisma.InputJsonValue,
-        rowConfigs: rowConfigs as unknown as Prisma.InputJsonValue,
-        sortOrder: input.sortOrder ?? existingCount,
-      },
-    });
-    await tx.wall.update({
-      where: { id: wallId },
-      data: { revision: { increment: 1 } },
-    });
-    return cab;
-  });
+  try {
+    const responseData = await prisma.$transaction(async (tx) => {
+      await lockWallForUpdate(tx, wallId);
+      const existingCabs = await tx.cabinet.findMany({
+        where: { wallId, userId },
+        orderBy: { sortOrder: "asc" },
+      });
+      const cab = await tx.cabinet.create({
+        data: {
+          userId,
+          wallId,
+          zoneId: input.zoneId ?? null,
+          name,
+          rows,
+          cols,
+          depth,
+          storageRows: storageRows as unknown as Prisma.InputJsonValue,
+          rowSizes: rowSizes as unknown as Prisma.InputJsonValue,
+          rowConfigs: rowConfigs as unknown as Prisma.InputJsonValue,
+          sortOrder: input.sortOrder ?? existingCabs.length,
+        },
+      });
+      const updatedWall = await tx.wall.update({
+        where: { id: wallId },
+        data: { revision: { increment: 1 } },
+      });
 
-  const inspected = await inspectLayout(userId, { wallId });
-  const section = inspected.walls[0]?.sections.find((s) => s.id === created.id);
-  return { ok: true, status: 201, data: { section } };
+      const allWallCabs = [...existingCabs.map(toDomainCabinet), toDomainCabinet(cab)];
+      const wallView = serializeWallView(
+        toDomainWall(updatedWall ?? wall),
+        allWallCabs,
+        [],
+        true
+      );
+      const section = wallView.sections.find((s) => s.id === cab.id);
+      const data = { section };
+
+      if (options.idempotency) {
+        await recordIdempotencyInTx(tx, {
+          userId,
+          key: options.idempotency.key,
+          method: options.idempotency.method,
+          path: options.idempotency.path,
+          requestHash: options.idempotency.requestHash,
+          statusCode: 201,
+          body: data,
+        });
+      }
+
+      return data;
+    });
+
+    return { ok: true, status: 201, data: responseData };
+  } catch (err) {
+    if (options.idempotency && isUniqueConstraintError(err)) {
+      const replay = await checkIdempotencyReplay(
+        userId,
+        options.idempotency.key,
+        options.idempotency.method,
+        options.idempotency.path,
+        options.idempotency.requestHash
+      );
+      if (replay.status === "hit") {
+        return { ok: true, status: replay.statusCode, data: replay.body };
+      }
+      if (replay.status === "mismatch") {
+        return {
+          ok: false,
+          status: 409,
+          code: "IDEMPOTENCY_CONFLICT",
+          error: "Idempotency key was already used with a different request payload.",
+        };
+      }
+    }
+    throw err;
+  }
 }
 
 export interface ShelfPatch {
@@ -1097,8 +1468,9 @@ export async function updateSectionLayout(
     };
   }
 
-  // Transactional re-check of revision + live occupancy to guard against concurrent writes
+  // Transactional lock + atomic revision check + live occupancy guard against concurrent writes
   const txResult = await prisma.$transaction(async (tx) => {
+    await lockCabinetForUpdate(tx, sectionId);
     const liveCab = await tx.cabinet.findFirst({
       where: { id: sectionId, userId },
       select: { revision: true },
@@ -1131,21 +1503,47 @@ export async function updateSectionLayout(
       return { conflict: "occupied" as const, displaced: liveDisplaced };
     }
 
-    await tx.cabinet.update({
-      where: { id: sectionId },
-      data: {
-        name: nextName,
-        ...(input.zoneId !== undefined && { zoneId: input.zoneId }),
-        rows: nextRows,
-        cols: nextCols,
-        depth: nextDepth,
-        ...(input.sortOrder !== undefined && { sortOrder: input.sortOrder }),
-        storageRows: nextStorageRows as unknown as Prisma.InputJsonValue,
-        rowSizes: nextRowSizes as unknown as Prisma.InputJsonValue,
-        rowConfigs: nextRowConfigs as unknown as Prisma.InputJsonValue,
-        revision: { increment: 1 },
-      },
-    });
+    const updateData = {
+      name: nextName,
+      ...(input.zoneId !== undefined && { zoneId: input.zoneId }),
+      rows: nextRows,
+      cols: nextCols,
+      depth: nextDepth,
+      ...(input.sortOrder !== undefined && { sortOrder: input.sortOrder }),
+      storageRows: nextStorageRows as unknown as Prisma.InputJsonValue,
+      rowSizes: nextRowSizes as unknown as Prisma.InputJsonValue,
+      rowConfigs: nextRowConfigs as unknown as Prisma.InputJsonValue,
+      revision: { increment: 1 },
+    };
+
+    if (typeof tx.cabinet.updateMany === "function") {
+      const updated = await tx.cabinet.updateMany({
+        where: {
+          id: sectionId,
+          userId,
+          ...(options.expectedRevision !== undefined
+            ? { revision: options.expectedRevision }
+            : {}),
+        },
+        data: updateData,
+      });
+      if (updated.count === 0) {
+        const afterCab = await tx.cabinet.findFirst({
+          where: { id: sectionId, userId },
+          select: { revision: true },
+        });
+        return {
+          conflict: "revision" as const,
+          currentRevision: afterCab?.revision ?? liveCab.revision,
+        };
+      }
+    } else {
+      await tx.cabinet.update({
+        where: { id: sectionId },
+        data: updateData,
+      });
+    }
+
     await tx.wall.update({
       where: { id: existing.wallId },
       data: { revision: { increment: 1 } },
@@ -1244,13 +1642,92 @@ export async function deleteSectionLayout(
     };
   }
 
-  await prisma.$transaction([
-    prisma.cabinet.delete({ where: { id: sectionId } }),
-    prisma.wall.update({
-      where: { id: existing.wallId },
-      data: { revision: { increment: 1 } },
-    }),
-  ]);
+  try {
+    await prisma.$transaction(async (tx) => {
+      await lockCabinetForUpdate(tx, sectionId);
+      const liveCab = await tx.cabinet.findFirst({
+        where: { id: sectionId, userId },
+      });
+      if (!liveCab) {
+        throw new LayoutTxAbort({ ok: false, status: 404, error: "Section not found." });
+      }
+      if (
+        options.expectedRevision !== undefined &&
+        liveCab.revision !== options.expectedRevision
+      ) {
+        throw new LayoutTxAbort({
+          ok: false,
+          status: 409,
+          code: "REVISION_CONFLICT",
+          error: `Section revision mismatch: expected ${options.expectedRevision}, current is ${liveCab.revision}.`,
+          currentRevision: liveCab.revision,
+        });
+      }
 
-  return { ok: true, status: 200, data: { deleted: true, sectionId } };
+      const liveOccupied = await tx.wine.findMany({
+        where: { userId, cabinetId: sectionId },
+        select: {
+          id: true,
+          name: true,
+          vintage: true,
+          cabinetId: true,
+          row: true,
+          col: true,
+          depth: true,
+        },
+      });
+      if (liveOccupied.length > 0) {
+        const affectedBottles: DisplacedBottle[] = liveOccupied.map((w) => ({
+          wineId: w.id,
+          name: w.name,
+          vintage: w.vintage,
+          cabinetId: sectionId,
+          row: w.row,
+          col: w.col,
+          depth: w.depth,
+          reason: `Bottle is stored in section '${liveCab.name}'. Move or consume all bottles before deleting it.`,
+        }));
+        throw new LayoutTxAbort({
+          ok: false,
+          status: 409,
+          code: "OCCUPIED_STORAGE",
+          error: `Cannot delete section '${liveCab.name}': ${liveOccupied.length} bottle(s) are still stored in it.`,
+          affectedBottles,
+          currentRevision: liveCab.revision,
+        });
+      }
+
+      if (typeof tx.cabinet.deleteMany === "function") {
+        const del = await tx.cabinet.deleteMany({
+          where: {
+            id: sectionId,
+            userId,
+            ...(options.expectedRevision !== undefined
+              ? { revision: options.expectedRevision }
+              : {}),
+          },
+        });
+        if (del.count === 0) {
+          throw new LayoutTxAbort({
+            ok: false,
+            status: 409,
+            code: "REVISION_CONFLICT",
+            error: "Section was modified concurrently. Reload layout before retrying.",
+          });
+        }
+      } else {
+        await tx.cabinet.delete({ where: { id: sectionId } });
+      }
+
+      await tx.wall.update({
+        where: { id: liveCab.wallId },
+        data: { revision: { increment: 1 } },
+      });
+    });
+
+    return { ok: true, status: 200, data: { deleted: true, sectionId } };
+  } catch (err) {
+    if (err instanceof LayoutTxAbort) return err.result;
+    throw err;
+  }
 }

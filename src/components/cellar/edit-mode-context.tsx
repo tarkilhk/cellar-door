@@ -27,6 +27,7 @@ export interface DraftSection {
   rowConfigs?: RowConfig[];
   zoneId?: string | null;
   sortOrder: number;
+  revision?: number;
   isNew: boolean;
 }
 
@@ -97,6 +98,7 @@ export function EditModeProvider({ children }: { children: ReactNode }) {
           rowConfigs: c.rowConfigs ?? [],
           zoneId: c.zoneId ?? null,
           sortOrder: c.sortOrder,
+          revision: c.revision,
           isNew: false,
         }))
     );
@@ -202,6 +204,7 @@ export function EditModeProvider({ children }: { children: ReactNode }) {
             zoneId: orig.zoneId ?? null,
             sortOrder: orig.sortOrder,
           },
+          expectedRevision: draft.revision,
           isNew: false,
           markedForDelete: false,
         });

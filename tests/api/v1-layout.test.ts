@@ -6,7 +6,7 @@ const state = vi.hoisted(() => ({
   walls: [] as Array<Record<string, unknown>>,
   cabinets: [] as Array<Record<string, unknown>>,
   wines: [] as Array<Record<string, unknown>>,
-  idempotency: new Map<string, { statusCode: number; response: unknown }>(),
+  idempotency: new Map<string, { statusCode: number; response: unknown; requestHash?: string }>(),
   keys: new Map<string, Record<string, unknown>>(),
   idSeq: 1,
 }));
@@ -33,10 +33,23 @@ vi.mock("@/lib/db", () => {
         const k = where.userId_key_method_path;
         return state.idempotency.get(`${k.userId}:${k.key}:${k.method}:${k.path}`) ?? null;
       }),
-      upsert: vi.fn(async ({ create }: { create: { userId: string; key: string; method: string; path: string; statusCode: number; response: unknown } }) => {
+      create: vi.fn(async ({ data }: { data: { userId: string; key: string; method: string; path: string; requestHash?: string; statusCode: number; response: unknown } }) => {
+        const mapKey = `${data.userId}:${data.key}:${data.method}:${data.path}`;
+        if (state.idempotency.has(mapKey)) {
+          throw Object.assign(new Error("Unique constraint"), { code: "P2002" });
+        }
+        state.idempotency.set(mapKey, {
+          statusCode: data.statusCode,
+          response: data.response,
+          requestHash: data.requestHash ?? "",
+        });
+        return data;
+      }),
+      upsert: vi.fn(async ({ create }: { create: { userId: string; key: string; method: string; path: string; requestHash?: string; statusCode: number; response: unknown } }) => {
         state.idempotency.set(`${create.userId}:${create.key}:${create.method}:${create.path}`, {
           statusCode: create.statusCode,
           response: create.response,
+          requestHash: create.requestHash ?? "",
         });
         return create;
       }),
@@ -67,9 +80,35 @@ vi.mock("@/lib/db", () => {
         }
         return w;
       }),
+      updateMany: vi.fn(async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+        let count = 0;
+        for (const w of state.walls) {
+          if (where.id !== undefined && w.id !== where.id) continue;
+          if (where.userId !== undefined && w.userId !== where.userId) continue;
+          if (where.revision !== undefined && w.revision !== where.revision) continue;
+          const { revision, ...rest } = data;
+          Object.assign(w, rest);
+          if (revision && typeof revision === "object" && "increment" in revision) {
+            w.revision = (w.revision as number) + 1;
+          }
+          count++;
+        }
+        return { count };
+      }),
       delete: vi.fn(async ({ where }: { where: { id: string } }) => {
         state.walls = state.walls.filter((x) => x.id !== where.id);
         return {};
+      }),
+      deleteMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+        const before = state.walls.length;
+        state.walls = state.walls.filter((w) => {
+          const match =
+            (where.id === undefined || w.id === where.id) &&
+            (where.userId === undefined || w.userId === where.userId) &&
+            (where.revision === undefined || w.revision === where.revision);
+          return !match;
+        });
+        return { count: before - state.walls.length };
       }),
     },
     cabinet: {
@@ -106,16 +145,42 @@ vi.mock("@/lib/db", () => {
         }
         return c;
       }),
-      updateMany: vi.fn(async () => ({ count: 0 })),
+      updateMany: vi.fn(async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+        let count = 0;
+        for (const c of state.cabinets) {
+          if (where.id !== undefined && c.id !== where.id) continue;
+          if (where.wallId !== undefined && c.wallId !== where.wallId) continue;
+          if (where.userId !== undefined && c.userId !== where.userId) continue;
+          if (where.revision !== undefined && c.revision !== where.revision) continue;
+          if (where.zoneId && typeof where.zoneId === "object") {
+            const zc = where.zoneId as { not?: null; notIn?: string[] };
+            if (zc.not === null && c.zoneId === null) continue;
+            if (zc.notIn && (c.zoneId === null || zc.notIn.includes(c.zoneId as string))) continue;
+          }
+          const { revision, ...rest } = data;
+          Object.assign(c, rest);
+          if (revision && typeof revision === "object" && "increment" in revision) {
+            c.revision = (c.revision as number) + 1;
+          }
+          count++;
+        }
+        return { count };
+      }),
       delete: vi.fn(async ({ where }: { where: { id: string } }) => {
         state.cabinets = state.cabinets.filter((x) => x.id !== where.id);
         return {};
       }),
-      deleteMany: vi.fn(async ({ where }: { where: { wallId: string; userId: string } }) => {
-        state.cabinets = state.cabinets.filter(
-          (x) => !(x.wallId === where.wallId && x.userId === where.userId)
-        );
-        return {};
+      deleteMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+        const before = state.cabinets.length;
+        state.cabinets = state.cabinets.filter((c) => {
+          const match =
+            (where.id === undefined || c.id === where.id) &&
+            (where.wallId === undefined || c.wallId === where.wallId) &&
+            (where.userId === undefined || c.userId === where.userId) &&
+            (where.revision === undefined || c.revision === where.revision);
+          return !match;
+        });
+        return { count: before - state.cabinets.length };
       }),
     },
     wine: {
@@ -353,5 +418,49 @@ describe("REST API v1 Layout (Issue #1)", () => {
     );
     expect(staleRes.status).toBe(409);
     expect((await staleRes.json()).code).toBe("REVISION_CONFLICT");
+
+    // #10: Reusing Idempotency-Key with a different payload returns 409 IDEMPOTENCY_CONFLICT
+    const mismatchIdem = await createWall(
+      makeReq("http://localhost/api/v1/layout/walls", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer cd_layout_admin",
+          "Content-Type": "application/json",
+          "Idempotency-Key": "create-fridge-1",
+        },
+        body: JSON.stringify({ name: "Completely Different Wall" }),
+      })
+    );
+    expect(mismatchIdem.status).toBe(409);
+    expect((await mismatchIdem.json()).code).toBe("IDEMPOTENCY_CONFLICT");
+
+    // #18: Malformed If-Match headers and header/body revision disagreements return 400
+    const malformedIfMatch = await patchSection(
+      makeReq(`http://localhost/api/v1/layout/sections/${lowerSection.id}`, {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer cd_layout_admin",
+          "Content-Type": "application/json",
+          "If-Match": "rev1x2",
+        },
+        body: JSON.stringify({ name: "Bad Header" }),
+      }),
+      { params: Promise.resolve({ id: lowerSection.id }) }
+    );
+    expect(malformedIfMatch.status).toBe(400);
+
+    const conflictingRev = await patchSection(
+      makeReq(`http://localhost/api/v1/layout/sections/${lowerSection.id}`, {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer cd_layout_admin",
+          "Content-Type": "application/json",
+          "If-Match": 'W/"2"',
+        },
+        body: JSON.stringify({ name: "Conflict Header Body", expectedRevision: 3 }),
+      }),
+      { params: Promise.resolve({ id: lowerSection.id }) }
+    );
+    expect(conflictingRev.status).toBe(400);
   });
 });

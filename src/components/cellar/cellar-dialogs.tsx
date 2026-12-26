@@ -39,13 +39,14 @@ export function CellarDialogs({ store }: { store: CellarStore }) {
     dialogs.setDepthViewOpen(false);
     setTimeout(() => mode.handleWineLongPress(), 200);
   };
-  const addWineIntoDepthSlot = () => {
+  const addWineIntoDepthSlot = (depthIndex: number) => {
     dialogs.setDepthViewOpen(false);
     if (dialogs.depthView) {
       dialogs.setPendingSlot({
         cabinetId: dialogs.depthView.cabinetId,
         row: dialogs.depthView.row,
         col: dialogs.depthView.col,
+        depth: depthIndex,
       });
     }
     setTimeout(() => dialogs.setAddWineOpen(true), 200);
@@ -106,7 +107,7 @@ export function CellarDialogs({ store }: { store: CellarStore }) {
       <Dialog
         open={!!dialogs.pendingOrientationMove}
         onOpenChange={(open) => {
-          if (!open) dialogs.setPendingOrientationMove(null);
+          if (!open) dialogs.cancelOrientationMove();
         }}
       >
         <DialogContent className="sm:max-w-sm">
@@ -131,7 +132,8 @@ export function CellarDialogs({ store }: { store: CellarStore }) {
           <DialogFooter className="flex-col sm:flex-row gap-2">
             <Button
               variant="outline"
-              onClick={() => dialogs.setPendingOrientationMove(null)}
+              className="min-h-11"
+              onClick={() => dialogs.cancelOrientationMove()}
             >
               Cancel
             </Button>
@@ -139,6 +141,7 @@ export function CellarDialogs({ store }: { store: CellarStore }) {
               <>
                 <Button
                   variant="outline"
+                  className="min-h-11"
                   onClick={() =>
                     dialogs.confirmOrientationMove(
                       dialogs.pendingOrientationMove!.currentOrientation
@@ -151,6 +154,7 @@ export function CellarDialogs({ store }: { store: CellarStore }) {
                     : "base out"}
                 </Button>
                 <Button
+                  className="min-h-11"
                   onClick={() => dialogs.confirmOrientationMove(null)}
                 >
                   Use shelf pattern (

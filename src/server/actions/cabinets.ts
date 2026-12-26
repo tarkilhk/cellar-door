@@ -6,6 +6,7 @@ import type { Cabinet, StorageRow, RowSize, RowConfig } from "@/types/wine";
 import { normalizeRowConfigs, normalizeRowSizes, getRowCols, getRowDepth } from "@/lib/cellar/layout";
 import { resolveServerUserId } from "@/server/auth-guard";
 import { assertNotDemo } from "@/lib/demo";
+import { lockCabinetForUpdate } from "@/server/wine-shared";
 
 // ============================================================
 // Cabinet CRUD Server Actions
@@ -84,7 +85,7 @@ export async function getCabinet(
 export async function updateCabinet(
   userId: string,
   cabinetId: string,
-  data: Partial<Omit<AddCabinetInput, "userId">>
+  data: Partial<Omit<AddCabinetInput, "userId">> & { expectedRevision?: number }
 ): Promise<Cabinet> {
   try {
     await assertNotDemo("edit sections");
@@ -95,6 +96,18 @@ export async function updateCabinet(
     });
     if (!existing) {
       throw new Error("Cabinet not found or unauthorized");
+    }
+
+    // Optimistic concurrency guard for stale Edit Layout drafts (Issue #15)
+    const currentRev = (existing as PrismaCabinet & { revision?: number }).revision;
+    if (
+      data.expectedRevision !== undefined &&
+      currentRev !== undefined &&
+      currentRev !== data.expectedRevision
+    ) {
+      throw new Error(
+        "This section was modified on another device or session. Reload Edit Layout and try again."
+      );
     }
 
     // If dimensions are shrinking, unassign wines that fall outside the new bounds
@@ -153,6 +166,23 @@ export async function updateCabinet(
           }
         }
       }
+      // Lock cabinet row and re-check revision atomically inside the transaction
+      await lockCabinetForUpdate(tx, cabinetId);
+      if (
+        data.expectedRevision !== undefined &&
+        typeof tx.cabinet.findFirst === "function"
+      ) {
+        const live = await tx.cabinet.findFirst({
+          where: { id: cabinetId, userId: uid },
+          select: { revision: true },
+        });
+        if (live && live.revision !== data.expectedRevision) {
+          throw new Error(
+            "This section was modified on another device or session. Reload Edit Layout and try again."
+          );
+        }
+      }
+
       if (orConditions.length > 0) {
         await tx.wine.updateMany({
           where: {

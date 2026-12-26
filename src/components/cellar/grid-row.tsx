@@ -27,6 +27,7 @@ export const GridRow = memo(function GridRow({
   slotHighlightCol,
   shelf,
   showShelfHeader,
+  matchedWineIds,
 }: GridRowProps) {
   const interleaved = shelf?.interleaved === true;
   const leftOrientation: BottleOrientation = shelf?.leftOrientation === "neck" ? "neck" : "base";
@@ -71,6 +72,11 @@ export const GridRow = memo(function GridRow({
       ? `${frontWine.name}, shelf ${shelfPrefix}, ${posText}${orientText}`
       : `Shelf ${shelfPrefix}, ${posText}${orientText}`;
 
+    const isDimmed =
+      !!frontWine &&
+      matchedWineIds != null &&
+      !winesAtPos.some((w) => matchedWineIds.has(w.id));
+
     cells.push(
       <WineSlot
         key={key}
@@ -90,6 +96,7 @@ export const GridRow = memo(function GridRow({
         effectiveOrientation={effectiveOrientation}
         isOrientationOverride={isOrientationOverride}
         slotAriaLabel={slotAriaLabel}
+        dimmed={isDimmed}
         onClick={() => {
           if (depth >= 2 && onDepthSlotClick) {
             onDepthSlotClick(rowIndex, colIndex, winesAtPos);

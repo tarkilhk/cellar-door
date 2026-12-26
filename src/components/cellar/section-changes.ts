@@ -33,6 +33,7 @@ export interface SectionChanges {
     rowConfigs?: RowConfig[];
     zoneId?: string | null;
     sortOrder?: number;
+    expectedRevision?: number;
   }>;
   deleted: string[];
 }
@@ -58,6 +59,7 @@ export interface SectionEntry {
   id: string;
   current: SectionSnapshot;
   original: SectionSnapshot | null;
+  expectedRevision?: number;
   isNew: boolean;
   markedForDelete: boolean;
 }
@@ -160,6 +162,9 @@ export function buildSectionChanges(
       }),
       ...((current.zoneId ?? null) !== (original.zoneId ?? null) && {
         zoneId: current.zoneId ?? null,
+      }),
+      ...(entry.expectedRevision !== undefined && {
+        expectedRevision: entry.expectedRevision,
       }),
     });
   }

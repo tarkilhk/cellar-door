@@ -38,8 +38,8 @@ interface DepthSideViewProps {
   onWineClick?: (wine: Wine) => void;
   /** Called on long-press of a wine (opens edit mode) */
   onWineLongPress?: (wine: Wine) => void;
-  /** Called when an empty slot is clicked */
-  onEmptySlotClick?: () => void;
+  /** Called when an empty slot is clicked (receives 0-based depth index) */
+  onEmptySlotClick?: (depthIndex: number) => void;
   /** Called with IDs of wines to batch-remove (consume/delete). */
   onBatchRemove?: (wineIds: string[]) => Promise<void>;
 }
@@ -131,7 +131,7 @@ export function DepthSideView({
                     onToggleSelection={() => wine && toggleSelection(wine.id)}
                     onWineClick={onWineClick}
                     onWineLongPress={onWineLongPress}
-                    onEmptyClick={onEmptySlotClick}
+                    onEmptyClick={onEmptySlotClick ? () => onEmptySlotClick(d) : undefined}
                   />
                 );
               })}

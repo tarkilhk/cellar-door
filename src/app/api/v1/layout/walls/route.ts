@@ -6,10 +6,7 @@ import {
   corsHeaders,
 } from "@/lib/api-auth";
 import { createWallLayout, type WallCreatePayload } from "@/server/layout-api";
-import {
-  findIdempotentResponse,
-  saveIdempotentResponse,
-} from "@/server/idempotency";
+import { hashIdempotentPayload } from "@/server/idempotency";
 
 export async function OPTIONS() {
   return new Response(null, { status: 204, headers: corsHeaders });
@@ -36,24 +33,24 @@ export async function POST(request: NextRequest) {
 
   const { searchParams } = new URL(request.url);
   const dryRun = body.dryRun === true || searchParams.get("dryRun") === "true";
-  const idemKey = request.headers.get("Idempotency-Key");
-
-  if (!dryRun && idemKey) {
-    const replay = await findIdempotentResponse(
-      user.id,
-      idemKey,
-      "POST",
-      "/api/v1/layout/walls"
-    );
-    if (replay) {
-      return apiSuccess(replay.body, replay.statusCode);
-    }
-  }
+  const idemKey = request.headers.get("Idempotency-Key")?.trim();
 
   const result = await createWallLayout(
     user.id,
     body as unknown as WallCreatePayload,
-    { dryRun }
+    {
+      dryRun,
+      ...(idemKey && !dryRun
+        ? {
+            idempotency: {
+              key: idemKey,
+              method: "POST",
+              path: "/api/v1/layout/walls",
+              requestHash: hashIdempotentPayload(body),
+            },
+          }
+        : {}),
+    }
   );
 
   if (!result.ok) {
@@ -61,17 +58,6 @@ export async function POST(request: NextRequest) {
       ...(result.code && { code: result.code }),
       ...(result.affectedBottles && { affectedBottles: result.affectedBottles }),
     });
-  }
-
-  if (!dryRun && idemKey) {
-    await saveIdempotentResponse(
-      user.id,
-      idemKey,
-      "POST",
-      "/api/v1/layout/walls",
-      result.status,
-      result.data
-    );
   }
 
   return apiSuccess(result.data, result.status);
