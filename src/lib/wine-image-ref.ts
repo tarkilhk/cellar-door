@@ -7,6 +7,8 @@
 export type WineImageKind = "wine" | "history";
 
 const ROUTE_PREFIX = "/api/wine-image/";
+const API_V1_WINE_PREFIX = "/api/v1/wines/";
+const API_V1_IMAGE_SUFFIX = "/image";
 // Raster types only. SVG is never served from our origin (it can carry script).
 const ROUTABLE = /^data:image\/(jpeg|jpg|png|webp|gif|avif);base64,/i;
 
@@ -66,6 +68,46 @@ export function parseWineImageRef(value: unknown): { kind: WineImageKind; id: st
   } catch {
     return null;
   }
+}
+
+/**
+ * REST API v1 image endpoint URL for a wine with a stored raster image,
+ * versioned by image fingerprint so caches turn cleanly when the photo changes.
+ */
+export function apiWineImageUrl(id: string, stored: string): string {
+  return `${API_V1_WINE_PREFIX}${encodeURIComponent(id)}${API_V1_IMAGE_SUFFIX}?v=${fingerprint(stored)}`;
+}
+
+/**
+ * Image value for REST API v1 / MCP responses: stored raster data URLs become
+ * a short Bearer-authenticated `/api/v1/wines/:id/image?v=...` URL so list and
+ * metadata responses never carry megabytes of inline base64.
+ */
+export function apiListImageUrl(id: string, stored: string | null | undefined): string {
+  if (!stored) return "";
+  return isRoutableImage(stored) ? apiWineImageUrl(id, stored) : stored;
+}
+
+/** Recognise a REST API v1 wine image URL (`/api/v1/wines/<id>/image[?v=...]`). */
+export function parseApiWineImageRef(value: unknown): { kind: "wine"; id: string } | null {
+  if (typeof value !== "string" || !value.startsWith(API_V1_WINE_PREFIX)) return null;
+  try {
+    const url = new URL(value, "http://localhost");
+    if (!url.pathname.startsWith(API_V1_WINE_PREFIX) || !url.pathname.endsWith(API_V1_IMAGE_SUFFIX)) {
+      return null;
+    }
+    const rawId = url.pathname.slice(API_V1_WINE_PREFIX.length, -API_V1_IMAGE_SUFFIX.length);
+    const id = decodeURIComponent(rawId);
+    if (!id || id.includes("/")) return null;
+    return { kind: "wine", id };
+  } catch {
+    return null;
+  }
+}
+
+/** Recognise either a web `/api/wine-image/...` or REST `/api/v1/wines/.../image` reference. */
+export function parseAnyWineImageRef(value: unknown): { kind: WineImageKind; id: string } | null {
+  return parseWineImageRef(value) ?? parseApiWineImageRef(value);
 }
 
 /** Decode a stored raster data URL into bytes for the image route. */

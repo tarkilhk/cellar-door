@@ -510,3 +510,180 @@ describe("POST /api/v1/wines/:id/consume backdating", () => {
     });
   });
 });
+
+describe("REST API v1 inline image storage when editing metadata", () => {
+  const TINY_PNG_B64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const TINY_PNG_DATA_URL = `data:image/png;base64,${TINY_PNG_B64}`;
+
+  it("stores a normalized image alongside metadata edits in PUT /api/v1/wines/:id and propagates it", async () => {
+    authMock.mockResolvedValue(okUser);
+    prismaMock.wine.findFirst.mockResolvedValue({
+      id: "w1",
+      userId: "user_1",
+      name: "Estate",
+      winery: "Kanon",
+      vintage: 2019,
+      imageUrl: "",
+    });
+    prismaMock.wine.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+      id: "w1",
+      name: "Estate",
+      winery: "Kanon",
+      vintage: 2019,
+      type: "red",
+      region: "Stellenbosch",
+      country: "South Africa",
+      grapeVariety: "",
+      barcode: "",
+      userRating: null,
+      price: null,
+      retailPrice: null,
+      purchaseDate: "",
+      drinkBy: "",
+      notes: "",
+      description: "",
+      foodPairings: "",
+      alcohol: "",
+      disposition: "",
+      drinkWindow: "",
+      tags: [],
+      tastingNotes: null,
+      aiRatings: null,
+      cabinetId: null,
+      row: null,
+      col: null,
+      depth: 0,
+      zone: "",
+      addedAt: new Date(),
+      updatedAt: new Date(),
+      ...data,
+    }));
+
+    const res = await PUT(
+      req("http://localhost/api/v1/wines/w1", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          region: "Stellenbosch",
+          imageBase64: TINY_PNG_B64,
+          imageMimeType: "image/png",
+        }),
+      }),
+      { params: Promise.resolve({ id: "w1" }) }
+    );
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.data.hasImage).toBe(true);
+    expect(json.data.imageUrl).toMatch(/^\/api\/v1\/wines\/w1\/image\?v=/);
+    expect(prismaMock.wine.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          region: "Stellenbosch",
+          imageUrl: expect.stringMatching(/^data:image\/png;base64,/),
+        }),
+      })
+    );
+    expect(prismaMock.wine.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          region: "Stellenbosch",
+          imageUrl: expect.stringMatching(/^data:image\/png;base64,/),
+        }),
+      })
+    );
+  });
+
+  it("preserves stored image when PUT receives the wine's own /api/v1/wines/:id/image ref back", async () => {
+    authMock.mockResolvedValue(okUser);
+    prismaMock.wine.findFirst.mockResolvedValue({
+      id: "w1",
+      userId: "user_1",
+      name: "Estate",
+      winery: "Kanon",
+      vintage: 2019,
+      imageUrl: TINY_PNG_DATA_URL,
+    });
+    prismaMock.wine.update.mockResolvedValue({
+      id: "w1",
+      name: "Estate",
+      winery: "Kanon",
+      vintage: 2019,
+      notes: "Updated note",
+      imageUrl: TINY_PNG_DATA_URL,
+      addedAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const res = await PUT(
+      req("http://localhost/api/v1/wines/w1", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          notes: "Updated note",
+          imageUrl: "/api/v1/wines/w1/image?v=abc",
+        }),
+      }),
+      { params: Promise.resolve({ id: "w1" }) }
+    );
+    expect(res.status).toBe(200);
+    const updateArg = prismaMock.wine.update.mock.calls[0][0].data as Record<string, unknown>;
+    expect(updateArg.notes).toBe("Updated note");
+    expect(updateArg).not.toHaveProperty("imageUrl");
+    expect(prismaMock.wine.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("rejects SVG data URLs in PUT /api/v1/wines/:id without writing any metadata", async () => {
+    authMock.mockResolvedValue(okUser);
+    prismaMock.wine.findFirst.mockResolvedValue({
+      id: "w1",
+      userId: "user_1",
+      name: "Estate",
+      winery: "Kanon",
+      vintage: 2019,
+    });
+
+    const res = await PUT(
+      req("http://localhost/api/v1/wines/w1", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          region: "New Region",
+          imageUrl: "data:image/svg+xml;base64,PHN2Zy8+",
+        }),
+      }),
+      { params: Promise.resolve({ id: "w1" }) }
+    );
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("INVALID_IMAGE");
+    expect(prismaMock.wine.update).not.toHaveBeenCalled();
+  });
+
+  it("GET /api/v1/wines/:id returns short route ref by default and raw data URL with ?includeImageData=true", async () => {
+    authMock.mockResolvedValue(okUser);
+    prismaMock.wine.findFirst.mockResolvedValue({
+      id: "w1",
+      name: "Estate",
+      winery: "Kanon",
+      vintage: 2019,
+      type: "red",
+      imageUrl: TINY_PNG_DATA_URL,
+      addedAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const defaultRes = await GET_WINE(req("http://localhost/api/v1/wines/w1"), {
+      params: Promise.resolve({ id: "w1" }),
+    });
+    const defaultJson = await defaultRes.json();
+    expect(defaultJson.data.hasImage).toBe(true);
+    expect(defaultJson.data.imageUrl).toMatch(/^\/api\/v1\/wines\/w1\/image\?v=/);
+
+    const rawRes = await GET_WINE(
+      req("http://localhost/api/v1/wines/w1?includeImageData=true"),
+      { params: Promise.resolve({ id: "w1" }) }
+    );
+    const rawJson = await rawRes.json();
+    expect(rawJson.data.imageUrl).toBe(TINY_PNG_DATA_URL);
+  });
+});

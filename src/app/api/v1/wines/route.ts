@@ -13,6 +13,10 @@ import {
   runInCabinetTx,
   slotBoundsError,
 } from "@/server/wine-shared";
+import {
+  imageErrorHttpStatus,
+  resolveWineImageInput,
+} from "@/server/wine-image-store";
 import { SPARKLING_VARIANTS, isSparklingType } from "@/types/wine";
 
 /** Handle CORS preflight */
@@ -33,6 +37,7 @@ export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const type = searchParams.get("type") || undefined;
   const disposition = searchParams.get("disposition") || undefined;
+  const includeImageData = searchParams.get("includeImageData") === "true";
   const limit = Math.min(Math.max(parseInt(searchParams.get("limit") || "100", 10) || 100, 1), 500);
   const offset = Math.max(parseInt(searchParams.get("offset") || "0", 10) || 0, 0);
 
@@ -62,7 +67,7 @@ export async function GET(request: NextRequest) {
   ]);
 
   return apiSuccess({
-    wines: wines.map(serializeWine),
+    wines: wines.map((w) => serializeWine(w, { includeImageData })),
     total,
     limit,
     offset,
@@ -92,6 +97,22 @@ export async function POST(request: NextRequest) {
   }
 
   try {
+    const resolvedImage = await resolveWineImageInput(user.id, {
+      imageUrl: body.imageUrl,
+      imageDataUrl: body.imageDataUrl,
+      imageBase64: body.imageBase64,
+      imageMimeType: body.imageMimeType,
+    });
+    if (!resolvedImage.ok) {
+      return apiError(
+        resolvedImage.error,
+        imageErrorHttpStatus(resolvedImage.code),
+        { code: resolvedImage.code }
+      );
+    }
+    const storedImageUrl =
+      resolvedImage.action === "set" ? resolvedImage.dataUrl : "";
+
     // Validate cabinetId ownership if provided (non-empty string)
     const resolvedCabinetId =
       typeof body.cabinetId === "string" && body.cabinetId.trim() !== ""
@@ -172,7 +193,7 @@ export async function POST(request: NextRequest) {
               : "standard",
           grapeVariety: (body.grapeVariety as string) ?? "",
           userRating: body.userRating != null ? Number(body.userRating) : null,
-          imageUrl: (body.imageUrl as string) ?? "",
+          imageUrl: storedImageUrl,
           price: body.price != null ? Number(body.price) : null,
           retailPrice: body.retailPrice != null ? Number(body.retailPrice) : null,
           ...(body.retailPrice != null ? { retailPriceUpdatedAt: new Date() } : {}),

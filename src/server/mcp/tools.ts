@@ -50,8 +50,11 @@ import {
   lockHistoryForUpdate,
   lockWineForUpdate,
   resolveBulkPlacementColInTx,
+  sameWineWhere,
   slotBoundsError,
 } from "@/server/wine-shared";
+import { apiListImageUrl } from "@/lib/wine-image-ref";
+import { resolveWineImageInput } from "@/server/wine-image-store";
 import {
   parseRemovedAtInput,
   restoreBottleFromHistoryTx,
@@ -579,6 +582,26 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         drinkWindow: { type: ["string", "null"] },
         disposition: { type: ["string", "null"] },
         notes: { type: "string" },
+        imageUrl: {
+          type: ["string", "null"],
+          description:
+            "Optional label image to store: a public http(s) image URL (downloaded and stored server-side), a raster data URL ('data:image/...;base64,...'), or an existing bottle image ref.",
+        },
+        imageDataUrl: {
+          type: ["string", "null"],
+          description:
+            "Optional raster data URL ('data:image/<jpeg|png|webp|gif|avif>;base64,...') to store. Mutually exclusive with imageUrl and imageBase64.",
+        },
+        imageBase64: {
+          type: ["string", "null"],
+          description:
+            "Optional raw base64-encoded raster image without a data-URL prefix. Mutually exclusive with imageUrl and imageDataUrl.",
+        },
+        imageMimeType: {
+          type: ["string", "null"],
+          description:
+            "Optional MIME type hint when passing imageBase64 (e.g. 'image/jpeg', 'image/png', 'image/webp').",
+        },
         cabinetId: { type: ["string", "null"] },
         row: { type: ["integer", "null"], description: "0-indexed row in the section." },
         col: { type: ["integer", "null"], description: "0-indexed column from left (position - 1)." },
@@ -598,7 +621,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "cellar_update_bottle",
     title: "Correct Details on One Existing Bottle",
     description:
-      "Patch descriptive details, drinking window, or recorded retail estimate on ONE specific bottle by bottleId without replacing, moving, merging, or modifying sibling copies. Omitted fields stay unchanged. To clear optional text fields (winery, country, region, grapeVariety, notes, drinkWindow, disposition), pass null or empty string \"\". To clear optional numeric fields (vintage, price, retailPrice), pass null. Purchase price and retailPrice are updated independently. Pass expectedUpdatedAt or expectedCurrentLocation to reject stale edits without partial changes. Requires inventory:write permission.",
+      "Patch descriptive details, drinking window, recorded retail estimate, or label image on ONE specific bottle by bottleId without replacing, moving, merging, or modifying sibling copies. Omitted fields stay unchanged. To store a label photo, pass imageUrl (public http(s) image URL downloaded & compressed server-side, raster data URL, or existing bottle image ref), imageDataUrl, or imageBase64 (with optional imageMimeType). To clear optional text fields (winery, country, region, grapeVariety, notes, drinkWindow, disposition) or the image, pass null or empty string \"\". To clear optional numeric fields (vintage, price, retailPrice), pass null. Purchase price and retailPrice are updated independently. Pass expectedUpdatedAt or expectedCurrentLocation to reject stale edits without partial changes. Requires inventory:write permission.",
     requiredScope: "inventory:write",
     annotations: {
       readOnlyHint: false,
@@ -647,6 +670,26 @@ export const MCP_TOOLS: McpToolDefinition[] = [
           type: ["string", "null"],
           description: "Stored disposition ('D', 'H', or 'P'). Pass null or \"\" to clear.",
         },
+        imageUrl: {
+          type: ["string", "null"],
+          description:
+            "Label image to store: public http(s) image URL (fetched & stored server-side), raster data URL ('data:image/...;base64,...'), or existing bottle image ref. Pass null or \"\" to clear.",
+        },
+        imageDataUrl: {
+          type: ["string", "null"],
+          description:
+            "Raster data URL ('data:image/<jpeg|png|webp|gif|avif>;base64,...') to store. Pass null or \"\" to clear. Mutually exclusive with imageUrl and imageBase64.",
+        },
+        imageBase64: {
+          type: ["string", "null"],
+          description:
+            "Raw base64-encoded raster image (JPEG, PNG, WebP, GIF, or AVIF) without a data-URL prefix. Pass null or \"\" to clear. Mutually exclusive with imageUrl and imageDataUrl.",
+        },
+        imageMimeType: {
+          type: ["string", "null"],
+          description:
+            "Optional MIME type hint when passing imageBase64 (e.g. 'image/jpeg', 'image/png', 'image/webp').",
+        },
         expectedUpdatedAt: {
           type: "string",
           description: "ISO-8601 updatedAt timestamp from a prior read to reject stale edits without partial changes.",
@@ -660,6 +703,63 @@ export const MCP_TOOLS: McpToolDefinition[] = [
             depth: { type: "integer" },
           },
           additionalProperties: false,
+        },
+        idempotencyKey: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "cellar_set_bottle_image",
+    title: "Store or Clear a Wine Label Image",
+    description:
+      "Store, replace, or clear a label image on a specific bottle by bottleId (and optionally all matching sibling copies of the same wine when applyToMatchingBottles is true). Accepts a public http(s) image URL (downloaded, validated, and compressed server-side), a raster data URL, raw base64 bytes, or clear: true. Requires inventory:write permission.",
+    requiredScope: "inventory:write",
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: "object",
+      required: ["bottleId"],
+      properties: {
+        bottleId: { type: "string", description: "Exact bottle ID to update." },
+        imageUrl: {
+          type: ["string", "null"],
+          description:
+            "Public http(s) image URL (downloaded & stored server-side), raster data URL, or existing bottle image ref. Pass null or \"\" to clear.",
+        },
+        imageDataUrl: {
+          type: ["string", "null"],
+          description:
+            "Raster data URL ('data:image/<jpeg|png|webp|gif|avif>;base64,...'). Pass null or \"\" to clear. Mutually exclusive with imageUrl and imageBase64.",
+        },
+        imageBase64: {
+          type: ["string", "null"],
+          description:
+            "Raw base64-encoded raster image without a data-URL prefix. Pass null or \"\" to clear. Mutually exclusive with imageUrl and imageDataUrl.",
+        },
+        imageMimeType: {
+          type: ["string", "null"],
+          description:
+            "Optional MIME type hint when passing imageBase64 (e.g. 'image/jpeg', 'image/png', 'image/webp').",
+        },
+        clear: {
+          type: "boolean",
+          default: false,
+          description: "Set true to clear the stored image (cannot be combined with a non-empty image source).",
+        },
+        applyToMatchingBottles: {
+          type: "boolean",
+          default: false,
+          description:
+            "When true, also applies the stored/cleared image to all other bottles of the same wine (matching name, winery, and vintage). Defaults to false (single bottle only).",
+        },
+        expectedUpdatedAt: {
+          type: "string",
+          description: "ISO-8601 updatedAt timestamp from a prior read to reject stale edits.",
         },
         idempotencyKey: { type: "string" },
       },
@@ -989,6 +1089,8 @@ export async function executeMcpTool(
       return handleStoreBottle(user.id, args);
     case "cellar_update_bottle":
       return handleUpdateBottle(user.id, args);
+    case "cellar_set_bottle_image":
+      return handleSetBottleImage(user.id, args);
     case "cellar_move_bottle":
       return handleMoveBottle(user.id, args);
     case "cellar_consume_bottle":
@@ -1051,6 +1153,7 @@ interface McpBottleSource {
   country: string;
   grapeVariety: string;
   userRating: number | null;
+  imageUrl?: string | null;
   price?: number | null;
   retailPrice?: number | null;
   retailPriceUpdatedAt?: Date | string | null;
@@ -1092,6 +1195,8 @@ function formatMcpBottle(
     country: w.country,
     grapeVariety: w.grapeVariety,
     userRating: w.userRating,
+    hasImage: Boolean(w.imageUrl),
+    imageUrl: apiListImageUrl(w.id, w.imageUrl),
     price,
     retailPrice,
     valuation: {
@@ -1248,6 +1353,7 @@ async function handleFindBottles(
         country: true,
         grapeVariety: true,
         userRating: true,
+        imageUrl: true,
         price: true,
         retailPrice: true,
         retailPriceUpdatedAt: true,
@@ -1937,6 +2043,18 @@ async function handleStoreBottle(
     return errResult(dispositionCheck.error, { code: "INVALID_ARGUMENTS" });
   }
 
+  const resolvedImage = await resolveWineImageInput(userId, {
+    imageUrl: args.imageUrl,
+    imageDataUrl: args.imageDataUrl,
+    imageBase64: args.imageBase64,
+    imageMimeType: args.imageMimeType,
+  });
+  if (!resolvedImage.ok) {
+    return errResult(resolvedImage.error, { code: resolvedImage.code });
+  }
+  const storedImageUrl =
+    resolvedImage.action === "set" ? resolvedImage.dataUrl : "";
+
   try {
     const txOut = await prisma.$transaction(async (tx) => {
       if (cabinetId) {
@@ -2031,6 +2149,7 @@ async function handleStoreBottle(
           region: typeof args.region === "string" ? args.region.trim() : "",
           country: typeof args.country === "string" ? args.country.trim() : "",
           grapeVariety: typeof args.grapeVariety === "string" ? args.grapeVariety.trim() : "",
+          imageUrl: storedImageUrl,
           price: typeof args.price === "number" ? args.price : null,
           retailPrice: storeRetailPrice,
           ...(storeRetailPrice !== null ? { retailPriceUpdatedAt: new Date() } : {}),
@@ -2064,6 +2183,20 @@ async function handleStoreBottle(
         winery: created.winery,
         vintage: created.vintage,
         bottleSize: created.bottleSize,
+        hasImage: Boolean(created.imageUrl),
+        imageUrl: apiListImageUrl(created.id, created.imageUrl),
+        ...(resolvedImage.action === "set"
+          ? {
+              image: {
+                stored: true,
+                source: resolvedImage.source,
+                contentType: resolvedImage.contentType,
+                bytes: resolvedImage.bytes,
+                width: resolvedImage.width,
+                height: resolvedImage.height,
+              },
+            }
+          : {}),
         price: created.price ?? null,
         retailPrice: created.retailPrice ?? null,
         drinkWindow: created.drinkWindow ?? "",
@@ -2151,6 +2284,7 @@ const PATCHABLE_BOTTLE_FIELDS = [
   "notes",
   "drinkWindow",
   "disposition",
+  "imageUrl",
 ] as const;
 
 async function handleUpdateBottle(
@@ -2282,13 +2416,6 @@ async function handleUpdateBottle(
     patch.disposition = dispCheck.value;
   }
 
-  if (suppliedFieldCount === 0) {
-    return errResult(
-      "Provide at least one editable field to update.",
-      { code: "INVALID_ARGUMENTS" }
-    );
-  }
-
   let expectedUpdatedAtMs: number | null = null;
   if (typeof args.expectedUpdatedAt === "string") {
     const parsed = Date.parse(args.expectedUpdatedAt);
@@ -2299,6 +2426,45 @@ async function handleUpdateBottle(
       );
     }
     expectedUpdatedAtMs = parsed;
+  }
+
+  const hasImageArgs =
+    args.imageUrl !== undefined ||
+    args.imageDataUrl !== undefined ||
+    args.imageBase64 !== undefined ||
+    args.imageMimeType !== undefined;
+
+  if (hasImageArgs) {
+    suppliedFieldCount++;
+  }
+
+  if (suppliedFieldCount === 0) {
+    return errResult(
+      "Provide at least one editable field to update.",
+      { code: "INVALID_ARGUMENTS" }
+    );
+  }
+
+  const resolvedImage = hasImageArgs
+    ? await resolveWineImageInput(
+        userId,
+        {
+          imageUrl: args.imageUrl,
+          imageDataUrl: args.imageDataUrl,
+          imageBase64: args.imageBase64,
+          imageMimeType: args.imageMimeType,
+        },
+        { currentWineId: bottleId }
+      )
+    : { ok: true as const, action: "none" as const };
+
+  if (!resolvedImage.ok) {
+    return errResult(resolvedImage.error, { code: resolvedImage.code });
+  }
+  if (resolvedImage.action === "set") {
+    patch.imageUrl = resolvedImage.dataUrl;
+  } else if (resolvedImage.action === "clear") {
+    patch.imageUrl = "";
   }
 
   const expLoc = args.expectedCurrentLocation as Record<string, unknown> | undefined;
@@ -2379,6 +2545,18 @@ async function handleUpdateBottle(
       const liveRecord = live as unknown as Record<string, unknown>;
       for (const field of PATCHABLE_BOTTLE_FIELDS) {
         if (!(field in patch)) continue;
+        if (field === "imageUrl") {
+          const beforeRaw = (live.imageUrl ?? "") as string;
+          const afterRaw = patch.imageUrl as string;
+          if (beforeRaw !== afterRaw) {
+            changedFields.push("imageUrl");
+            changes.imageUrl = {
+              before: apiListImageUrl(live.id, beforeRaw),
+              after: apiListImageUrl(live.id, afterRaw),
+            };
+          }
+          continue;
+        }
         const beforeVal = liveRecord[field] ?? (field === "vintage" || field === "price" || field === "retailPrice" ? null : "");
         const afterVal = patch[field];
         if (beforeVal !== afterVal) {
@@ -2388,11 +2566,15 @@ async function handleUpdateBottle(
       }
 
       // Update ONLY this single bottle (never propagates to siblings, never
-      // touches location/orientation/history).
-      const updated = await tx.wine.update({
-        where: { id: bottleId },
-        data: patch as Prisma.WineUpdateInput,
-      });
+      // touches location/orientation/history). Skip the write when the caller
+      // only sent back the bottle's own unchanged image reference.
+      const updated =
+        Object.keys(patch).length > 0
+          ? await tx.wine.update({
+              where: { id: bottleId },
+              data: patch as Prisma.WineUpdateInput,
+            })
+          : live;
 
       const loc = describeWineLocation(
         {
@@ -2412,6 +2594,20 @@ async function handleUpdateBottle(
         updatedAt: formattedBottle.updatedAt,
         changedFields,
         changes,
+        ...(resolvedImage.action === "set"
+          ? {
+              image: {
+                stored: true,
+                source: resolvedImage.source,
+                contentType: resolvedImage.contentType,
+                bytes: resolvedImage.bytes,
+                width: resolvedImage.width,
+                height: resolvedImage.height,
+              },
+            }
+          : resolvedImage.action === "clear"
+            ? { image: { stored: false } }
+            : {}),
         bottle: formattedBottle,
         location: loc,
       };
@@ -2457,6 +2653,272 @@ async function handleUpdateBottle(
       );
       if (replay.status === "hit") {
         return okResult("Replayed previously completed bottle update (idempotency hit).", {
+          replayed: true,
+          ...(replay.body as Record<string, unknown>),
+        });
+      }
+      if (replay.status === "mismatch") {
+        return errResult(
+          "Idempotency key was already used with a different request payload.",
+          { code: "IDEMPOTENCY_CONFLICT" }
+        );
+      }
+    }
+    if (err instanceof McpTxAbort) {
+      return errResult(err.messageText, { code: err.code, ...(err.details ?? {}) });
+    }
+    throw err;
+  }
+}
+
+async function handleSetBottleImage(
+  userId: string,
+  args: Record<string, unknown>
+): Promise<McpToolResult> {
+  const idemKey =
+    typeof args.idempotencyKey === "string" ? args.idempotencyKey.trim() : undefined;
+  const requestHash = idemKey ? hashIdempotentPayload(stripIdempotencyKey(args)) : "";
+  if (idemKey) {
+    const replay = await checkIdempotencyReplay(
+      userId,
+      idemKey,
+      "MCP",
+      "cellar_set_bottle_image",
+      requestHash
+    );
+    if (replay.status === "hit") {
+      return okResult("Replayed previously completed bottle image update (idempotency hit).", {
+        replayed: true,
+        ...(replay.body as Record<string, unknown>),
+      });
+    }
+    if (replay.status === "mismatch") {
+      return errResult(
+        "Idempotency key was already used with a different request payload.",
+        { code: "IDEMPOTENCY_CONFLICT" }
+      );
+    }
+  }
+
+  const bottleId = typeof args.bottleId === "string" ? args.bottleId.trim() : "";
+  if (!bottleId) {
+    return errResult("Field 'bottleId' is required.", { code: "INVALID_ARGUMENTS" });
+  }
+
+  let expectedUpdatedAtMs: number | null = null;
+  if (typeof args.expectedUpdatedAt === "string") {
+    const parsed = Date.parse(args.expectedUpdatedAt);
+    if (Number.isNaN(parsed)) {
+      return errResult(
+        `Invalid 'expectedUpdatedAt' timestamp '${args.expectedUpdatedAt}'.`,
+        { code: "INVALID_ARGUMENTS" }
+      );
+    }
+    expectedUpdatedAtMs = parsed;
+  }
+
+  const clearFlag = args.clear === true;
+  const applyToMatchingBottles = args.applyToMatchingBottles === true;
+  const hasAnyImageSource =
+    args.imageUrl !== undefined ||
+    args.imageDataUrl !== undefined ||
+    args.imageBase64 !== undefined ||
+    args.imageMimeType !== undefined;
+
+  if (clearFlag && hasAnyImageSource) {
+    const nonEmptySource =
+      (typeof args.imageUrl === "string" && args.imageUrl.trim() !== "") ||
+      (typeof args.imageDataUrl === "string" && args.imageDataUrl.trim() !== "") ||
+      (typeof args.imageBase64 === "string" && args.imageBase64.trim() !== "");
+    if (nonEmptySource) {
+      return errResult(
+        "Cannot combine 'clear: true' with a non-empty image source.",
+        { code: "INVALID_ARGUMENTS" }
+      );
+    }
+  }
+
+  const resolvedImage = clearFlag
+    ? ({ ok: true as const, action: "clear" as const, dataUrl: "" as const })
+    : await resolveWineImageInput(
+        userId,
+        {
+          imageUrl: args.imageUrl,
+          imageDataUrl: args.imageDataUrl,
+          imageBase64: args.imageBase64,
+          imageMimeType: args.imageMimeType,
+        },
+        { currentWineId: bottleId }
+      );
+
+  if (!resolvedImage.ok) {
+    return errResult(resolvedImage.error, { code: resolvedImage.code });
+  }
+  if (resolvedImage.action === "none") {
+    return errResult(
+      "Provide an image via 'imageUrl', 'imageDataUrl', or 'imageBase64', or pass 'clear: true'.",
+      { code: "INVALID_ARGUMENTS" }
+    );
+  }
+
+  const { walls, cabinets } = await loadCellarContext(userId);
+  const assessmentYear = new Date().getFullYear();
+
+  try {
+    const txOut = await prisma.$transaction(async (tx) => {
+      await lockWineForUpdate(tx, bottleId);
+
+      if (idemKey) {
+        const txReplay = await checkIdempotencyReplayInTx(
+          tx,
+          userId,
+          idemKey,
+          "MCP",
+          "cellar_set_bottle_image",
+          requestHash
+        );
+        if (txReplay.status === "hit") {
+          return {
+            replayed: true as const,
+            payload: txReplay.body as Record<string, unknown>,
+          };
+        }
+        if (txReplay.status === "mismatch") {
+          throw new McpTxAbort(
+            "Idempotency key was already used with a different request payload.",
+            "IDEMPOTENCY_CONFLICT"
+          );
+        }
+      }
+
+      const live = await tx.wine.findFirst({ where: { id: bottleId, userId } });
+      if (!live) {
+        throw new McpTxAbort(`Bottle '${bottleId}' not found.`, "NOT_FOUND");
+      }
+
+      if (expectedUpdatedAtMs !== null) {
+        const actualMs = live.updatedAt instanceof Date ? live.updatedAt.getTime() : NaN;
+        if (actualMs !== expectedUpdatedAtMs) {
+          throw new McpTxAbort(
+            "Bottle has been modified since it was last read. Re-read the bottle before updating its image.",
+            "STALE_STATE",
+            { actualUpdatedAt: toIsoOrNull(live.updatedAt) }
+          );
+        }
+      }
+
+      const targetImageUrl =
+        resolvedImage.action === "set"
+          ? resolvedImage.dataUrl
+          : resolvedImage.action === "clear"
+            ? ""
+            : live.imageUrl;
+
+      const changed = resolvedImage.action !== "unchanged" && live.imageUrl !== targetImageUrl;
+
+      const updated =
+        resolvedImage.action === "unchanged"
+          ? live
+          : await tx.wine.update({
+              where: { id: bottleId },
+              data: { imageUrl: targetImageUrl },
+            });
+
+      let siblingBottlesUpdated = 0;
+      if (
+        applyToMatchingBottles &&
+        resolvedImage.action !== "unchanged" &&
+        live.name &&
+        typeof tx.wine.updateMany === "function"
+      ) {
+        const res = await tx.wine.updateMany({
+          where: sameWineWhere(userId, live, bottleId),
+          data: { imageUrl: targetImageUrl },
+        });
+        siblingBottlesUpdated = res.count ?? 0;
+      }
+
+      const loc = describeWineLocation(
+        {
+          cabinetId: updated.cabinetId,
+          row: updated.row,
+          col: updated.col,
+          depth: updated.depth,
+          orientation: (updated.orientation as BottleOrientation | null) ?? null,
+        },
+        cabinets,
+        walls
+      );
+      const formattedBottle = formatMcpBottle(updated, loc, assessmentYear);
+
+      const resPayload = {
+        bottleId: updated.id,
+        hasImage: formattedBottle.hasImage,
+        imageUrl: formattedBottle.imageUrl,
+        changed,
+        siblingBottlesUpdated,
+        updatedAt: formattedBottle.updatedAt,
+        ...(resolvedImage.action === "set"
+          ? {
+              image: {
+                stored: true,
+                source: resolvedImage.source,
+                contentType: resolvedImage.contentType,
+                bytes: resolvedImage.bytes,
+                width: resolvedImage.width,
+                height: resolvedImage.height,
+              },
+            }
+          : resolvedImage.action === "clear"
+            ? { image: { stored: false } }
+            : {}),
+        bottle: formattedBottle,
+      };
+
+      if (idemKey) {
+        await recordIdempotencyInTx(tx, {
+          userId,
+          key: idemKey,
+          method: "MCP",
+          path: "cellar_set_bottle_image",
+          requestHash,
+          statusCode: 200,
+          body: resPayload,
+        });
+      }
+
+      return { replayed: false as const, payload: resPayload };
+    });
+
+    if (txOut.replayed) {
+      return okResult("Replayed previously completed bottle image update (idempotency hit).", {
+        replayed: true,
+        ...txOut.payload,
+      });
+    }
+
+    const b = txOut.payload.bottle as { name: string; vintage: number | null; hasImage: boolean };
+    const sibCount = txOut.payload.siblingBottlesUpdated as number;
+    const sibNote =
+      sibCount > 0 ? ` (and ${sibCount} matching sibling bottle${sibCount === 1 ? "" : "s"})` : "";
+    const label = `${b.vintage ? `${b.vintage} ` : ""}${b.name} (${bottleId})`;
+    return okResult(
+      b.hasImage
+        ? `Stored label image for ${label}${sibNote}.`
+        : `Cleared label image for ${label}${sibNote}.`,
+      txOut.payload
+    );
+  } catch (err) {
+    if (idemKey && (err instanceof McpTxAbort || isUniqueConstraintError(err))) {
+      const replay = await checkIdempotencyReplay(
+        userId,
+        idemKey,
+        "MCP",
+        "cellar_set_bottle_image",
+        requestHash
+      );
+      if (replay.status === "hit") {
+        return okResult("Replayed previously completed bottle image update (idempotency hit).", {
           replayed: true,
           ...(replay.body as Record<string, unknown>),
         });

@@ -16,6 +16,10 @@ import {
   sharedFieldPatch,
   slotBoundsError,
 } from "@/server/wine-shared";
+import {
+  imageErrorHttpStatus,
+  resolveWineImageInput,
+} from "@/server/wine-image-store";
 import { wineHistoryData } from "@/server/wine-history-store";
 
 /** Handle CORS preflight */
@@ -44,7 +48,9 @@ export async function GET(
     return apiError("Wine not found.", 404);
   }
 
-  return apiSuccess(serializeWine(wine));
+  const includeImageData =
+    new URL(request.url).searchParams.get("includeImageData") === "true";
+  return apiSuccess(serializeWine(wine, { includeImageData }));
 }
 
 /**
@@ -79,6 +85,30 @@ export async function PUT(
   }
 
   try {
+    const resolvedImage = await resolveWineImageInput(
+      user.id,
+      {
+        imageUrl: body.imageUrl,
+        imageDataUrl: body.imageDataUrl,
+        imageBase64: body.imageBase64,
+        imageMimeType: body.imageMimeType,
+      },
+      { currentWineId: id }
+    );
+    if (!resolvedImage.ok) {
+      return apiError(
+        resolvedImage.error,
+        imageErrorHttpStatus(resolvedImage.code),
+        { code: resolvedImage.code }
+      );
+    }
+    const imageUpdate =
+      resolvedImage.action === "set"
+        ? { imageUrl: resolvedImage.dataUrl }
+        : resolvedImage.action === "clear"
+          ? { imageUrl: "" }
+          : {};
+
     const changingCabinet = body.cabinetId !== undefined && body.cabinetId !== null;
     const effectiveCabinetId =
       body.cabinetId !== undefined
@@ -143,7 +173,7 @@ export async function PUT(
       ...(body.userRating !== undefined && {
         userRating: body.userRating != null ? Number(body.userRating) : null,
       }),
-      ...(body.imageUrl !== undefined && { imageUrl: body.imageUrl as string }),
+      ...imageUpdate,
       ...(body.price !== undefined && {
         price: body.price != null ? Number(body.price) : null,
       }),
@@ -269,17 +299,32 @@ export async function PUT(
     const wine = updateResult.wine;
 
     // Copy shared wine-level metadata onto the user's other bottles of the
-    // same wine, exactly as the updateWine server action does.
-    propagateSharedFields(
-      user.id,
-      existing,
-      sharedFieldPatch({
-        ...body,
-        ...(body.retailPrice !== undefined
-          ? { retailPriceUpdatedAt: body.retailPrice != null ? new Date() : null }
-          : {}),
-      })
-    );
+    // same wine, exactly as the updateWine server action does (unless the
+    // caller explicitly opted out with propagateToSiblings: false).
+    if (body.propagateToSiblings !== false) {
+      const {
+        imageUrl: _rawImageUrl,
+        imageDataUrl: _rawImageDataUrl,
+        imageBase64: _rawImageBase64,
+        imageMimeType: _rawImageMimeType,
+        ...restBody
+      } = body;
+      void _rawImageUrl;
+      void _rawImageDataUrl;
+      void _rawImageBase64;
+      void _rawImageMimeType;
+      propagateSharedFields(
+        user.id,
+        existing,
+        sharedFieldPatch({
+          ...restBody,
+          ...imageUpdate,
+          ...(body.retailPrice !== undefined
+            ? { retailPriceUpdatedAt: body.retailPrice != null ? new Date() : null }
+            : {}),
+        })
+      );
+    }
 
     return apiSuccess(serializeWine(wine));
   } catch (err) {

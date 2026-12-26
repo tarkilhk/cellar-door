@@ -374,6 +374,8 @@ export function ApiKeysCard() {
             {" · "}
             <code className="bg-muted px-1 py-0.5 rounded text-[11px] font-mono">/api/v1/wines</code>
             {" · "}
+            <code className="bg-muted px-1 py-0.5 rounded text-[11px] font-mono">/api/v1/wines/:id/image</code>
+            {" · "}
             <code className="bg-muted px-1 py-0.5 rounded text-[11px] font-mono">/api/v1/stats</code>
           </p>
           <p>

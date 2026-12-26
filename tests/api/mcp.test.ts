@@ -241,6 +241,29 @@ vi.mock("@/lib/db", () => {
         Object.assign(w, data, { updatedAt: new Date(nextMs) });
         return w;
       }),
+      updateMany: vi.fn(async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+        let count = 0;
+        for (const w of state.wines) {
+          if (where.userId && w.userId !== where.userId) continue;
+          if (where.id && typeof where.id === "object" && "not" in where.id) {
+            if (w.id === (where.id as { not: string }).not) continue;
+          }
+          if (where.name && typeof where.name === "object" && "equals" in where.name) {
+            if (String(w.name).toLowerCase() !== String((where.name as { equals: string }).equals).toLowerCase()) {
+              continue;
+            }
+          }
+          if (where.winery && typeof where.winery === "object" && "equals" in where.winery) {
+            if (String(w.winery).toLowerCase() !== String((where.winery as { equals: string }).equals).toLowerCase()) {
+              continue;
+            }
+          }
+          if ("vintage" in where && w.vintage !== where.vintage) continue;
+          Object.assign(w, data, { updatedAt: new Date() });
+          count++;
+        }
+        return { count };
+      }),
       delete: vi.fn(async ({ where }: { where: { id: string } }) => {
         state.wines = state.wines.filter((x) => x.id !== where.id);
         return {};
@@ -1702,5 +1725,150 @@ describe("Native MCP Server (Issue #2)", () => {
       consumeRating: 4.6,
       consumeNotes: "Opened last Friday with steak",
     });
+  });
+
+  it("stores, inspects, replaces, and clears wine label images via cellar_update_bottle, cellar_store_bottle, and cellar_set_bottle_image", async () => {
+    const TINY_PNG_B64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const TINY_PNG_DATA_URL = `data:image/png;base64,${TINY_PNG_B64}`;
+
+    // Read-only key cannot call cellar_set_bottle_image and does not see it in tools/list
+    const roList = await rpc("cd_mcp_ro", "tools/list");
+    expect(roList.body.result.tools.map((t: { name: string }) => t.name)).not.toContain(
+      "cellar_set_bottle_image"
+    );
+    const roDenied = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_set_bottle_image",
+      arguments: { bottleId: "b_rioja_std", imageDataUrl: TINY_PNG_DATA_URL },
+    });
+    expect(roDenied.body.result.isError).toBe(true);
+    expect(roDenied.body.result.structuredContent.code).toBe("PERMISSION_DENIED");
+
+    // Store two copies of a wine, one with an image at creation time
+    const stored1 = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_store_bottle",
+      arguments: {
+        name: "Châteauneuf-du-Pape",
+        winery: "Château de Beaucastel",
+        vintage: 2020,
+        type: "red",
+        imageDataUrl: TINY_PNG_DATA_URL,
+      },
+    });
+    expect(stored1.body.result.isError).toBeFalsy();
+    const id1 = stored1.body.result.structuredContent.bottleId as string;
+    expect(stored1.body.result.structuredContent.hasImage).toBe(true);
+    expect(stored1.body.result.structuredContent.imageUrl).toMatch(
+      new RegExp(`^/api/v1/wines/${id1}/image\\?v=`)
+    );
+
+    const stored2 = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_store_bottle",
+      arguments: {
+        name: "Châteauneuf-du-Pape",
+        winery: "Château de Beaucastel",
+        vintage: 2020,
+        type: "red",
+        allowDuplicateWine: true,
+      },
+    });
+    expect(stored2.body.result.isError).toBeFalsy();
+    const id2 = stored2.body.result.structuredContent.bottleId as string;
+    expect(stored2.body.result.structuredContent.hasImage).toBe(false);
+
+    // cellar_find_bottles exposes hasImage and short API ref (never raw base64)
+    const found = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_bottles",
+      arguments: { bottleId: id1 },
+    });
+    const b1 = found.body.result.structuredContent.bottles[0];
+    expect(b1.hasImage).toBe(true);
+    expect(b1.imageUrl).toMatch(new RegExp(`^/api/v1/wines/${id1}/image\\?v=`));
+    expect(b1.imageUrl).not.toContain("data:image/");
+
+    // cellar_update_bottle stores an image inline while editing metadata (single bottle only)
+    const patchWithImage = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: {
+        bottleId: id2,
+        region: "Southern Rhône",
+        imageBase64: TINY_PNG_B64,
+        imageMimeType: "image/png",
+      },
+    });
+    expect(patchWithImage.body.result.isError).toBeFalsy();
+    expect(patchWithImage.body.result.structuredContent.changedFields.sort()).toEqual([
+      "imageUrl",
+      "region",
+    ]);
+    expect(patchWithImage.body.result.structuredContent.changes.imageUrl.before).toBe("");
+    expect(patchWithImage.body.result.structuredContent.changes.imageUrl.after).toMatch(
+      new RegExp(`^/api/v1/wines/${id2}/image\\?v=`)
+    );
+    expect(patchWithImage.body.result.structuredContent.image).toMatchObject({
+      stored: true,
+      source: "base64",
+      contentType: "image/png",
+      width: 1,
+      height: 1,
+    });
+    // Raw data URL is actually persisted in DB for rendering via /api/wine-image/[id]
+    expect(String(state.wines.find((w) => w.id === id2)?.imageUrl)).toMatch(
+      /^data:image\/png;base64,/
+    );
+
+    // Passing invalid SVG alongside a valid metadata edit fails atomically with ZERO partial changes
+    const badPatch = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: {
+        bottleId: id2,
+        notes: "Should not persist",
+        imageUrl: "data:image/svg+xml;base64,PHN2Zy8+",
+      },
+    });
+    expect(badPatch.body.result.isError).toBe(true);
+    expect(badPatch.body.result.structuredContent.code).toBe("INVALID_IMAGE");
+    expect(state.wines.find((w) => w.id === id2)?.notes).toBe("");
+
+    // Round-tripping the bottle's own image ref is a clean no-op
+    const ownRef = patchWithImage.body.result.structuredContent.bottle.imageUrl as string;
+    const noopRef = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: { bottleId: id2, imageUrl: ownRef },
+    });
+    expect(noopRef.body.result.isError).toBeFalsy();
+    expect(noopRef.body.result.structuredContent.changedFields).toEqual([]);
+    expect(String(state.wines.find((w) => w.id === id2)?.imageUrl)).toMatch(
+      /^data:image\/png;base64,/
+    );
+
+    // cellar_set_bottle_image with applyToMatchingBottles clears BOTH copies atomically
+    const clearAll = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_set_bottle_image",
+      arguments: {
+        bottleId: id1,
+        clear: true,
+        applyToMatchingBottles: true,
+        idempotencyKey: "clear-img-1",
+      },
+    });
+    expect(clearAll.body.result.isError).toBeFalsy();
+    expect(clearAll.body.result.structuredContent.hasImage).toBe(false);
+    expect(clearAll.body.result.structuredContent.siblingBottlesUpdated).toBe(1);
+    expect(state.wines.find((w) => w.id === id1)?.imageUrl).toBe("");
+    expect(state.wines.find((w) => w.id === id2)?.imageUrl).toBe("");
+
+    // Idempotent replay of cellar_set_bottle_image
+    const replayClear = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_set_bottle_image",
+      arguments: {
+        bottleId: id1,
+        clear: true,
+        applyToMatchingBottles: true,
+        idempotencyKey: "clear-img-1",
+      },
+    });
+    expect(replayClear.body.result.isError).toBeFalsy();
+    expect(replayClear.body.result.structuredContent.replayed).toBe(true);
   });
 });

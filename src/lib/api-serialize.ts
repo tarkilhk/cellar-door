@@ -4,6 +4,13 @@
  */
 
 import { isSparklingType } from "@/types/wine";
+import { apiListImageUrl } from "@/lib/wine-image-ref";
+
+export interface SerializeWineOptions {
+  /** When true, return raw stored `data:image/...` strings instead of the
+   *  short `/api/v1/wines/:id/image?v=...` route URL. Defaults to false. */
+  includeImageData?: boolean;
+}
 
 /**
  * Accepts both the domain Wine type (date fields are already ISO strings)
@@ -55,7 +62,8 @@ function toISODate(v: unknown): string | null {
   return null;
 }
 
-export function serializeWine(wine: WineRecord) {
+export function serializeWine(wine: WineRecord, options?: SerializeWineOptions) {
+  const rawImage = wine.imageUrl ?? "";
   return {
     id: wine.id,
     name: wine.name,
@@ -69,7 +77,8 @@ export function serializeWine(wine: WineRecord) {
     grapeVariety: wine.grapeVariety,
     barcode: wine.barcode,
     userRating: wine.userRating,
-    imageUrl: wine.imageUrl,
+    hasImage: rawImage.length > 0,
+    imageUrl: options?.includeImageData ? rawImage : apiListImageUrl(wine.id, rawImage),
     price: wine.price,
     retailPrice: wine.retailPrice,
     retailPriceUpdatedAt: toISODate(wine.retailPriceUpdatedAt),
