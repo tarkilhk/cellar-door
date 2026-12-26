@@ -1165,6 +1165,12 @@ export function useCellar() {
         ...existing,
         ...updates,
       };
+      if (!merged.interleaved) {
+        delete merged.interleaved;
+        delete merged.leftOrientation;
+      }
+      if (merged.cols === undefined) delete merged.cols;
+      if (merged.depth === undefined) delete merged.depth;
       // Keep raw input while typing label/layer so spaces aren't eaten mid-edit;
       // server + normalizeRowConfigs trim whitespace-only labels on save.
       const others = currentConfigs.filter(

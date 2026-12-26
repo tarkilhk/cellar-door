@@ -91,8 +91,10 @@ export function getRowDepth(
   cabinet: Pick<Cabinet, "depth" | "rowConfigs">,
   rowIndex: number
 ): number {
-  const override = getRowConfig(cabinet, rowIndex)?.depth;
-  return override && override >= 1 ? override : cabinet.depth || 1;
+  const rc = getRowConfig(cabinet, rowIndex);
+  // Interleaved rows hold 1 bottle per alternating position (never 2 stacked behind each other).
+  if (rc?.interleaved) return 1;
+  return rc?.depth && rc.depth >= 1 ? rc.depth : cabinet.depth || 1;
 }
 
 export function getRowMaxSize(

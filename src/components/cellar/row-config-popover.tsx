@@ -124,10 +124,63 @@ export function RowConfigPopover({
   const looseCapacity = (storageRow?.capacity || 0) - totalBoxCapacity;
 
   const effectiveCols = rowConfig?.cols ?? cols;
-  const effectiveDepth = rowConfig?.depth ?? depth;
   const isInterleaved = rowConfig?.interleaved === true;
+  const rawDepth = rowConfig?.depth ?? depth;
+  // In the UI, Interleaved is a 2-deep staggered shelf (displayed as Depth 2,
+  // while storing 1 bottle per visual slot so 11 positions = 11 bottles).
+  const displayDepth = isInterleaved ? 2 : rawDepth;
   const leftOrientation: BottleOrientation =
     rowConfig?.leftOrientation === "neck" ? "neck" : "base";
+
+  const handleDepthChange = (nextDepth: number) => {
+    if (!onUpdateRowConfig) return;
+    if (nextDepth === 1) {
+      onUpdateRowConfig({
+        interleaved: false,
+        leftOrientation: undefined,
+        depth: depth === 1 ? undefined : 1,
+      });
+    } else if (nextDepth === 2) {
+      // Stepping up from 1 → 2 defaults to Interleaved (B-N-B…); stepping down
+      // from 3 → 2 keeps Front & Back stacked depth.
+      if (displayDepth === 1) {
+        onUpdateRowConfig({
+          interleaved: true,
+          leftOrientation,
+          depth: undefined,
+        });
+      } else {
+        onUpdateRowConfig({
+          interleaved: false,
+          leftOrientation: undefined,
+          depth: depth === 2 ? undefined : 2,
+        });
+      }
+    } else {
+      onUpdateRowConfig({
+        interleaved: false,
+        leftOrientation: undefined,
+        depth: nextDepth === depth ? undefined : nextDepth,
+      });
+    }
+  };
+
+  const handleDepthStyleChange = (style: "interleaved" | "stacked") => {
+    if (!onUpdateRowConfig) return;
+    if (style === "interleaved") {
+      onUpdateRowConfig({
+        interleaved: true,
+        leftOrientation,
+        depth: undefined,
+      });
+    } else {
+      onUpdateRowConfig({
+        interleaved: false,
+        leftOrientation: undefined,
+        depth: depth === 2 ? undefined : 2,
+      });
+    }
+  };
 
   const addCase = (size: number) => {
     const newBoxes = [...boxes, size];
@@ -267,47 +320,106 @@ export function RowConfigPopover({
             </div>
           )}
 
-          {/* Per-row bottle count (cols) and depth */}
+          {/* Per-row bottle count (cols) and depth (Depth = 2 links to Interleaved B-N-B… or Front & Back) */}
           {onUpdateRowConfig && (
-            <div className="grid grid-cols-2 gap-2 pt-1 border-t border-border/60">
-              <div className="space-y-1">
-                <span className="text-xs font-medium text-muted-foreground block">
-                  Positions
-                </span>
-                <Stepper
-                  value={effectiveCols}
-                  min={1}
-                  max={20}
-                  size="sm"
-                  onChange={(nextCols) =>
-                    onUpdateRowConfig({
-                      cols: nextCols === cols ? undefined : nextCols,
-                    })
-                  }
-                />
+            <div className="space-y-2.5 pt-1 border-t border-border/60">
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <span className="text-xs font-medium text-muted-foreground block">
+                    Positions
+                  </span>
+                  <Stepper
+                    value={effectiveCols}
+                    min={1}
+                    max={20}
+                    size="sm"
+                    onChange={(nextCols) =>
+                      onUpdateRowConfig({
+                        cols: nextCols === cols ? undefined : nextCols,
+                      })
+                    }
+                  />
+                </div>
+                <div className="space-y-1">
+                  <span className="text-xs font-medium text-muted-foreground block">
+                    Depth
+                  </span>
+                  <Stepper
+                    value={displayDepth}
+                    min={1}
+                    max={6}
+                    size="sm"
+                    onChange={handleDepthChange}
+                  />
+                </div>
               </div>
-              <div className="space-y-1">
-                <span className="text-xs font-medium text-muted-foreground block">
-                  Depth
-                </span>
-                <Stepper
-                  value={effectiveDepth}
-                  min={1}
-                  max={6}
-                  size="sm"
-                  onChange={(nextDepth) =>
-                    onUpdateRowConfig({
-                      depth: nextDepth === depth ? undefined : nextDepth,
-                    })
-                  }
-                />
-              </div>
+
+              {displayDepth === 2 && (
+                <div className="space-y-2 rounded-md bg-muted/40 p-2 border border-border/60">
+                  <div className="space-y-1">
+                    <span className="text-[11px] font-medium text-muted-foreground block">
+                      2-deep style
+                    </span>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        className={cn(
+                          "h-7 px-2 text-xs border rounded transition-colors font-medium",
+                          isInterleaved
+                            ? "bg-primary text-primary-foreground border-primary"
+                            : "hover:bg-muted text-muted-foreground"
+                        )}
+                        onClick={() => handleDepthStyleChange("interleaved")}
+                      >
+                        Interleaved (B·N)
+                      </button>
+                      <button
+                        type="button"
+                        className={cn(
+                          "h-7 px-2 text-xs border rounded transition-colors font-medium",
+                          !isInterleaved
+                            ? "bg-primary text-primary-foreground border-primary"
+                            : "hover:bg-muted text-muted-foreground"
+                        )}
+                        onClick={() => handleDepthStyleChange("stacked")}
+                      >
+                        Front &amp; Back
+                      </button>
+                    </div>
+                  </div>
+
+                  {isInterleaved && (
+                    <div className="space-y-1">
+                      <span className="text-[11px] text-muted-foreground block">
+                        Position 1 (leftmost) faces door with:
+                      </span>
+                      <div className="grid grid-cols-2 gap-1">
+                        {(["base", "neck"] as const).map((dir) => (
+                          <button
+                            key={dir}
+                            type="button"
+                            className={cn(
+                              "h-6 px-2 text-xs border rounded transition-colors",
+                              leftOrientation === dir
+                                ? "bg-primary text-primary-foreground border-primary"
+                                : "hover:bg-muted text-muted-foreground"
+                            )}
+                            onClick={() => onUpdateRowConfig({ leftOrientation: dir })}
+                          >
+                            {dir === "base" ? "Base (B-N-B…)" : "Neck (N-B-N…)"}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
           <p className="text-[11px] text-muted-foreground">
-            {effectiveCols} across × {effectiveDepth} deep ={" "}
-            {effectiveCols * effectiveDepth} bottle
-            {effectiveCols * effectiveDepth !== 1 ? "s" : ""}
+            {isInterleaved
+              ? `${effectiveCols} interleaved positions = ${effectiveCols} bottle${effectiveCols !== 1 ? "s" : ""}`
+              : `${effectiveCols} across × ${rawDepth} deep = ${effectiveCols * rawDepth} bottle${effectiveCols * rawDepth !== 1 ? "s" : ""}`}
           </p>
 
           {/* Max bottle size */}
@@ -333,50 +445,6 @@ export function RowConfigPopover({
                   </button>
                 ))}
               </div>
-            </div>
-          )}
-
-          {/* Interleaved alternating orientation (Issue #3) */}
-          {onUpdateRowConfig && (
-            <div className="space-y-1.5 pt-1 border-t border-border/60">
-              <label className="flex items-center gap-2 text-xs font-medium cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={isInterleaved}
-                  onChange={(e) =>
-                    onUpdateRowConfig({
-                      interleaved: e.target.checked,
-                      leftOrientation: e.target.checked ? leftOrientation : undefined,
-                    })
-                  }
-                  className="rounded border-border"
-                />
-                <span>Interleaved (alternating necks &amp; bases)</span>
-              </label>
-              {isInterleaved && (
-                <div className="space-y-1 pl-5">
-                  <span className="text-[11px] text-muted-foreground block">
-                    Position 1 (leftmost) faces door with:
-                  </span>
-                  <div className="flex gap-1">
-                    {(["base", "neck"] as const).map((dir) => (
-                      <button
-                        key={dir}
-                        type="button"
-                        className={cn(
-                          "h-6 px-2.5 text-xs border rounded transition-colors",
-                          leftOrientation === dir
-                            ? "bg-primary text-primary-foreground border-primary"
-                            : "hover:bg-muted text-muted-foreground"
-                        )}
-                        onClick={() => onUpdateRowConfig({ leftOrientation: dir })}
-                      >
-                        {dir === "base" ? "Base (B-N-B…)" : "Neck (N-B-N…)"}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
           )}
         </div>

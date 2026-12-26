@@ -220,6 +220,15 @@ describe("cellar layout helpers", () => {
       ],
     });
     expect(calcCabinetCapacity(cab)).toBe(11 + 8 + 12);
+
+    // Interleaved rows always count 1 bottle per position (never 2x), even on a depth-2 cabinet
+    const interleavedCab = makeCabinet({
+      rows: 1,
+      cols: 11,
+      depth: 2,
+      rowConfigs: [{ row: 0, interleaved: true, leftOrientation: "base" }],
+    });
+    expect(calcCabinetCapacity(interleavedCab)).toBe(11);
   });
 
   it("handles interleaved alternating orientation and single-bottle override", () => {
