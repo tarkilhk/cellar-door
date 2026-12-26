@@ -26,7 +26,7 @@ function buildProvider(slot: ProviderSlot, hasOpenAIOAuth: boolean): AIProvider 
   if (slot.provider === "gemini") {
     const key = slot.apiKey || process.env.GEMINI_API_KEY;
     if (!key) return null;
-    return new GeminiProvider(key);
+    return new GeminiProvider(key, slot.model);
   }
   if (slot.provider === "openai-oauth") {
     if (!hasOpenAIOAuth) return null;

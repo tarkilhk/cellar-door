@@ -55,9 +55,10 @@ import {
 } from "./prompts";
 import { getValidOpenAIAccessToken } from "./openai-oauth";
 import { scrapeFirstWineImage } from "./image-scrape";
+import { DEFAULT_OPENAI_OAUTH_MODEL } from "./defaults";
 
 const RESPONSES_URL = "https://api.openai.com/v1/responses";
-const DEFAULT_MODEL = "gpt-5.4-mini";
+const DEFAULT_MODEL = DEFAULT_OPENAI_OAUTH_MODEL;
 
 type ResponsesInputContent =
   | string

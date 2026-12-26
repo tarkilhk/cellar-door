@@ -119,7 +119,7 @@ export class OpenAICompatibleProvider implements AIProvider {
   }
 
   private get model() {
-    return this.config.model || "deepseek-chat";
+    return this.config.model.trim() || "deepseek-chat";
   }
 
   /** Provider-specific request fields. MiniMax M3+ reasons before answering

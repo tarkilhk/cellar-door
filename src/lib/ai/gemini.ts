@@ -1,7 +1,8 @@
 // Google Gemini AI provider implementation
 // Uses @google/genai SDK for all AI operations
 
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, type ThinkingConfig, type ThinkingLevel } from "@google/genai";
+import { DEFAULT_GEMINI_MODEL } from "./defaults";
 import { fetchOgImageFromPageUrl } from "./image-scrape";
 import type { AIProvider } from "./provider";
 import type {
@@ -46,17 +47,37 @@ import {
   vintageStoryPrompt,
 } from "./prompts";
 
-// Model selection
-const FAST_MODEL = "gemini-2.5-flash"; // Text operations
-const VISION_MODEL = "gemini-2.5-flash"; // Vision operations (flash supports vision too)
+export { DEFAULT_GEMINI_MODEL };
+
+function normalizeGeminiModel(model?: string): string {
+  const trimmed = model?.trim() ?? "";
+  if (!trimmed) return "";
+  return trimmed.replace(/^models\//, "");
+}
+
+function completeJSONThinkingConfig(model: string): ThinkingConfig | undefined {
+  // Gemini 2.5 Flash thinks by default and pushed the three-slice taste
+  // profile past Gemini's server deadline (2026-09-12 504 DEADLINE_EXCEEDED).
+  // 2.5 uses `thinkingBudget: 0`, whereas Gemini 3+ deprecated `thinkingBudget`
+  // (can trigger 400 INVALID_ARGUMENT) in favor of `thinkingLevel: "MINIMAL"`.
+  if (/^gemini-2\.5-flash/i.test(model)) {
+    return { thinkingBudget: 0 };
+  }
+  if (/^gemini-(?:[3-9]|\d{2})(?:\.\d+)?-flash/i.test(model)) {
+    return { thinkingLevel: "MINIMAL" as ThinkingLevel };
+  }
+  return undefined;
+}
 
 export class GeminiProvider implements AIProvider {
   private client: GoogleGenAI;
+  private model: string;
 
-  constructor(apiKey: string) {
+  constructor(apiKey: string, model?: string) {
     // Without a timeout a hung connection holds the request (and its AI
     // credit reservation) until the platform kills it.
     this.client = new GoogleGenAI({ apiKey, httpOptions: { timeout: 90_000 } });
+    this.model = normalizeGeminiModel(model) || DEFAULT_GEMINI_MODEL;
   }
 
   /**
@@ -91,7 +112,7 @@ export class GeminiProvider implements AIProvider {
 
   private async generateJSON<T>(
     prompt: string,
-    model: string = FAST_MODEL,
+    model: string = this.model,
     temperature: number = 0.1
   ): Promise<T> {
     const response = await this.client.models.generateContent({
@@ -126,7 +147,7 @@ export class GeminiProvider implements AIProvider {
 
     try {
       const response = await this.client.models.generateContent({
-        model: VISION_MODEL,
+        model: this.model,
         contents: [
           {
             role: "user",
@@ -158,7 +179,7 @@ export class GeminiProvider implements AIProvider {
   async searchWine(query: string): Promise<WineIdentification> {
     return this.generateJSON<WineIdentification>(
       wineSearchPrompt(query),
-      FAST_MODEL,
+      this.model,
       0.2
     );
   }
@@ -169,7 +190,7 @@ export class GeminiProvider implements AIProvider {
     if (trimmed.length < 2) return { suggestions: [] };
     return this.generateJSON<WineSuggestionsResult>(
       wineSuggestionsPrompt(trimmed, limit),
-      FAST_MODEL,
+      this.model,
       0.1
     );
   }
@@ -193,7 +214,7 @@ export class GeminiProvider implements AIProvider {
   ): Promise<AiTastingNotesResult> {
     return this.generateJSON<AiTastingNotesResult>(
       tastingNotesPrompt(wine),
-      FAST_MODEL,
+      this.model,
       0.3 // Slightly more creative for tasting notes
     );
   }
@@ -203,7 +224,7 @@ export class GeminiProvider implements AIProvider {
   ): Promise<AiFoodPairingsResult> {
     return this.generateJSON<AiFoodPairingsResult>(
       foodPairingsPrompt(wine),
-      FAST_MODEL,
+      this.model,
       0.3
     );
   }
@@ -211,7 +232,7 @@ export class GeminiProvider implements AIProvider {
   async estimatePrice(wine: WineDataInput): Promise<AiPriceEstimation> {
     return this.generateJSON<AiPriceEstimation>(
       priceEstimationPrompt(wine),
-      FAST_MODEL,
+      this.model,
       0.1
     );
   }
@@ -219,7 +240,7 @@ export class GeminiProvider implements AIProvider {
   async suggestDrinkWindow(wine: WineDataInput): Promise<AiDrinkWindowResult> {
     return this.generateJSON<AiDrinkWindowResult>(
       drinkWindowPrompt(wine),
-      FAST_MODEL,
+      this.model,
       0.2
     );
   }
@@ -229,7 +250,7 @@ export class GeminiProvider implements AIProvider {
   ): Promise<AiCriticScoresResult> {
     return this.generateJSON<AiCriticScoresResult>(
       criticScoresPrompt(wine),
-      FAST_MODEL,
+      this.model,
       0.1
     );
   }
@@ -237,7 +258,7 @@ export class GeminiProvider implements AIProvider {
   async enrichWine(wine: WineDataInput): Promise<AiWineEnrichmentResult> {
     return this.generateJSON<AiWineEnrichmentResult>(
       wineEnrichmentPrompt(wine),
-      FAST_MODEL,
+      this.model,
       0.2
     );
   }
@@ -256,7 +277,7 @@ export class GeminiProvider implements AIProvider {
     // user "No label image found" (same fix deepseek.ts already carries).
     // Per-chunk misses below still just skip to the next chunk.
     const response = await this.client.models.generateContent({
-      model: FAST_MODEL,
+      model: this.model,
       contents: `Find the product page for this wine: "${query}". Describe the wine briefly.`,
       config: { tools: [{ googleSearch: {} }], temperature: 0.1 },
     });
@@ -321,7 +342,7 @@ export class GeminiProvider implements AIProvider {
   ): Promise<AiRecommendationResult> {
     return this.generateJSON<AiRecommendationResult>(
       recommendationPrompt(occasion, wines),
-      FAST_MODEL,
+      this.model,
       0.4 // More creative for recommendations
     );
   }
@@ -329,7 +350,7 @@ export class GeminiProvider implements AIProvider {
   async decantRecommendation(wine: WineDataInput): Promise<AiDecantRecommendationResult> {
     return this.generateJSON<AiDecantRecommendationResult>(
       decantRecommendationPrompt(wine),
-      FAST_MODEL,
+      this.model,
       0.2
     );
   }
@@ -347,7 +368,7 @@ export class GeminiProvider implements AIProvider {
   ): Promise<BatchDispositionResult> {
     const dispositions = await this.generateJSON<Record<string, string>>(
       batchDispositionPrompt(wines),
-      FAST_MODEL,
+      this.model,
       0.1
     );
     return { dispositions };
@@ -359,7 +380,7 @@ export class GeminiProvider implements AIProvider {
   ): Promise<AiMealPairingResult> {
     return this.generateJSON<AiMealPairingResult>(
       mealPairingPrompt(meal, wines),
-      FAST_MODEL,
+      this.model,
       0.4
     );
   }
@@ -377,7 +398,7 @@ export class GeminiProvider implements AIProvider {
   ): Promise<AiTerroirTwinResult> {
     return this.generateJSON<AiTerroirTwinResult>(
       terroirTwinPrompt(wine, userWines),
-      FAST_MODEL,
+      this.model,
       0.5
     );
   }
@@ -394,7 +415,7 @@ export class GeminiProvider implements AIProvider {
   ): Promise<AiPourCostResult> {
     return this.generateJSON<AiPourCostResult>(
       pourCostPrompt(params, wines),
-      FAST_MODEL,
+      this.model,
       0.3
     );
   }
@@ -402,7 +423,7 @@ export class GeminiProvider implements AIProvider {
   async vintageStory(region: string, country: string, vintage: number): Promise<VintageStoryResult> {
     return this.generateJSON<VintageStoryResult>(
       vintageStoryPrompt(region, country, vintage),
-      FAST_MODEL,
+      this.model,
       0.3
     );
   }
@@ -414,7 +435,7 @@ export class GeminiProvider implements AIProvider {
     const fullPrompt = `${systemPrompt}\n\nCONVERSATION:\n${conversation}\n\nRespond as the Assistant.`;
 
     const response = await this.client.models.generateContent({
-      model: FAST_MODEL,
+      model: this.model,
       contents: fullPrompt,
       config: { temperature: 0.7 },
     });
@@ -422,16 +443,14 @@ export class GeminiProvider implements AIProvider {
   }
 
   async completeJSON(prompt: string, temperature = 0.2): Promise<string> {
-    // gemini-2.5-flash "thinks" by default. Thinking is what pushed the
-    // three-slice taste profile past Gemini's server deadline (production
-    // logged 504 DEADLINE_EXCEEDED on 2026-09-12). Budget 0 skips it.
+    const thinkingConfig = completeJSONThinkingConfig(this.model);
     const response = await this.client.models.generateContent({
-      model: FAST_MODEL,
+      model: this.model,
       contents: prompt,
       config: {
         responseMimeType: "application/json",
         temperature,
-        thinkingConfig: { thinkingBudget: 0 },
+        ...(thinkingConfig ? { thinkingConfig } : {}),
       },
     });
     return response.text ?? "";
@@ -446,7 +465,7 @@ export class GeminiProvider implements AIProvider {
       .join("\n");
     const fullPrompt = `${systemPrompt}\n\nCONVERSATION:\n${conversation}\n\nRespond as the Assistant.`;
     const stream = await this.client.models.generateContentStream({
-      model: FAST_MODEL,
+      model: this.model,
       contents: fullPrompt,
       config: { temperature: 0.7 },
     });
