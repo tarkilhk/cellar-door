@@ -193,8 +193,11 @@ export function HistoryDetailDialog({
     [item.id, onUpdate]
   );
 
+  const alreadyEnriched = Boolean(item.foodPairings && item.aiRatings);
+
   const handleEnrich = useCallback(async () => {
     if (!onUpdate) return;
+    const isReEnrich = Boolean(item.foodPairings && item.aiRatings);
     setEnriching(true);
     try {
       const { aiEnrichWine } = await import("@/server/actions/ai");
@@ -206,24 +209,38 @@ export function HistoryDetailDialog({
         region: item.region,
         country: item.country,
         grapeVariety: item.grapeVariety,
-        description: item.description,
+        description: isReEnrich ? undefined : item.description,
         drinkBy: "",
         price: item.price,
       };
-      const result = await aiEnrichWine(wineInput);
+      const result = await aiEnrichWine(
+        wineInput,
+        undefined,
+        isReEnrich ? { forceRefresh: true } : undefined
+      );
       if (result.success) {
         const updates: Record<string, unknown> = {};
-        if (!item.description && result.data.description) updates.description = result.data.description;
-        if (!item.foodPairings && result.data.foodPairings) updates.foodPairings = result.data.foodPairings;
-        if (!item.retailPrice && result.data.estimatedPrice) updates.retailPrice = result.data.estimatedPrice;
-        if (!item.drinkWindow && result.data.drinkWindow) updates.drinkWindow = result.data.drinkWindow;
-        if (!item.disposition && result.data.disposition) updates.disposition = result.data.disposition;
+        if ((isReEnrich || !item.description) && result.data.description) {
+          updates.description = result.data.description;
+        }
+        if ((isReEnrich || !item.foodPairings) && result.data.foodPairings) {
+          updates.foodPairings = result.data.foodPairings;
+        }
+        if ((isReEnrich || !item.retailPrice) && result.data.estimatedPrice && result.data.estimatedPrice > 0) {
+          updates.retailPrice = result.data.estimatedPrice;
+        }
+        if ((isReEnrich || !item.drinkWindow) && result.data.drinkWindow) {
+          updates.drinkWindow = result.data.drinkWindow;
+        }
+        if ((isReEnrich || !item.disposition) && result.data.disposition) {
+          updates.disposition = result.data.disposition;
+        }
         if (result.data.ratings) updates.aiRatings = result.data.ratings;
         if (Object.keys(updates).length > 0) {
           await onUpdate(item.id, updates);
-          toast.success("Wine enriched");
+          toast.success(isReEnrich ? "Wine re-enriched" : "Wine enriched");
         } else {
-          toast.info("Already fully enriched");
+          toast.info("No new AI data returned");
         }
       } else {
         toast.error(result.error || "Enrichment failed");
@@ -451,7 +468,13 @@ export function HistoryDetailDialog({
                 {hasAI && onUpdate && (
                   <Button variant="ai" className="h-11 gap-2" onClick={handleEnrich} disabled={enriching}>
                     {enriching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-                    Enrich
+                    {enriching
+                      ? alreadyEnriched
+                        ? "Re-enriching..."
+                        : "Enriching..."
+                      : alreadyEnriched
+                        ? "Re-enrich"
+                        : "Enrich"}
                   </Button>
                 )}
                 <Button variant="outline" className="h-11 gap-2" onClick={handleShare}>

@@ -432,6 +432,70 @@ describe("aiEnrichWine — provider availability & cache safety", () => {
       expect.objectContaining({ description: "Rich Cabernet" })
     );
   });
+
+  it("returns cached enrichment by default on cache hit without calling the AI provider", async () => {
+    getAuthenticatedUserIdSpy.mockResolvedValue("u1");
+    isTextAIAvailableSpy.mockResolvedValue(true);
+    isAIAvailableSpy.mockResolvedValue(true);
+    getEnrichmentCacheSpy.mockResolvedValueOnce({
+      cachedAt: new Date(),
+      data: {
+        description: "Cached description",
+        foodPairings: "Steak",
+        pairingNotes: "",
+        estimatedPrice: 40,
+        priceRange: { low: 35, high: 45 },
+        disposition: "D",
+        drinkBy: "2028",
+        drinkWindow: "2024-2028",
+        ratings: { rating_ws: 90 },
+        confidence: "high",
+      },
+    });
+    const { aiEnrichWine } = await import("@/server/actions/ai");
+
+    const result = await aiEnrichWine(SAMPLE_WINE);
+
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.description).toBe("Cached description");
+    expect(getEnrichmentCacheSpy).toHaveBeenCalledTimes(1);
+    expect(enrichWineSpy).not.toHaveBeenCalled();
+  });
+
+  it("bypasses the enrichment cache and updates it when forceRefresh is true", async () => {
+    getAuthenticatedUserIdSpy.mockResolvedValue("u1");
+    isTextAIAvailableSpy.mockResolvedValue(true);
+    isAIAvailableSpy.mockResolvedValue(true);
+    getEnrichmentCacheSpy.mockResolvedValue({
+      cachedAt: new Date(),
+      data: {
+        description: "Stale cached description",
+        foodPairings: "Old pairing",
+        pairingNotes: "",
+        estimatedPrice: 20,
+        priceRange: { low: 15, high: 25 },
+        disposition: "H",
+        drinkBy: "2027",
+        drinkWindow: "2025-2027",
+        ratings: { rating_ws: 85 },
+        confidence: "low",
+      },
+    });
+    const { aiEnrichWine } = await import("@/server/actions/ai");
+
+    const result = await aiEnrichWine(SAMPLE_WINE, undefined, { forceRefresh: true });
+
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.description).toBe("Rich Cabernet");
+    expect(getEnrichmentCacheSpy).not.toHaveBeenCalled();
+    expect(enrichWineSpy).toHaveBeenCalledTimes(1);
+    expect(setEnrichmentCacheSpy).toHaveBeenCalledWith(
+      "Ridge",
+      "Cabernet Sauvignon",
+      2019,
+      expect.objectContaining({ description: "Rich Cabernet" })
+    );
+  });
 });
 
 describe("aiFetchWineImage — provider availability & cache safety", () => {

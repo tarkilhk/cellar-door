@@ -30,8 +30,10 @@ function updateResultAt(
 }
 
 /** Process a single wine: call AI, apply updates to wine + duplicates.
- *  With `fetchImages`, also backfills a label image for wines missing one —
- *  including wines whose TEXT is already fully enriched (image-only pass). */
+ *  With `reEnrichExisting`, already-enriched wines bypass the 30-day cache and
+ *  refresh their AI-managed fields. With `fetchImages`, also backfills a label
+ *  image for wines missing one — including wines whose TEXT is already fully
+ *  enriched (image-only pass). */
 async function processOneWine(
   wine: Wine,
   idx: number,
@@ -40,17 +42,28 @@ async function processOneWine(
   onUpdate: (wineId: string, updates: Partial<Wine>) => Promise<void>,
   setResults: ResultUpdater,
   fetchImages: boolean,
+  reEnrichExisting: boolean,
   onAbortBatch?: () => void
 ): Promise<void> {
   updateResultAt(setResults, idx, { status: "processing" });
 
   try {
     const wineInput = buildWineInput(wine);
-    const textNeeded = !isFullyEnriched(wine);
+    const alreadyEnriched = isFullyEnriched(wine);
+    const isReEnrich = reEnrichExisting && alreadyEnriched;
+    const textNeeded = reEnrichExisting || !alreadyEnriched;
     let updates: Partial<Wine> = {};
+    let enrichmentData: Parameters<typeof buildWineUpdates>[1] | null = null;
 
     if (textNeeded) {
-      const result = await aiEnrichWine(wineInput, userId ?? undefined);
+      const enrichInput = isReEnrich
+        ? buildWineInput(wine, { fresh: true })
+        : wineInput;
+      const result = await aiEnrichWine(
+        enrichInput,
+        userId ?? undefined,
+        isReEnrich ? { forceRefresh: true } : undefined
+      );
       if (!result.success) {
         if (result.code === "AI_NOT_CONFIGURED") {
           onAbortBatch?.();
@@ -58,7 +71,8 @@ async function processOneWine(
         updateResultAt(setResults, idx, { status: "error", error: result.error });
         return;
       }
-      updates = buildWineUpdates(wine, result.data);
+      enrichmentData = result.data;
+      updates = buildWineUpdates(wine, result.data, { overwrite: isReEnrich });
     }
 
     // Image backfill — best-effort: an image miss never fails the wine's
@@ -107,10 +121,20 @@ async function processOneWine(
 
     if (Object.keys(updates).length > 0) {
       await onUpdate(wine.id, updates);
-      // Apply same updates to all duplicates (no extra AI call)
+      // Apply updates to all duplicates (no extra AI call)
       for (const dupe of dupes) {
         try {
-          await onUpdate(dupe.id, updates);
+          const dupeUpdates: Partial<Wine> = enrichmentData
+            ? buildWineUpdates(dupe, enrichmentData, {
+                overwrite: reEnrichExisting && isFullyEnriched(dupe),
+              })
+            : {};
+          if (updates.imageUrl && !dupe.imageUrl) {
+            dupeUpdates.imageUrl = updates.imageUrl;
+          }
+          if (Object.keys(dupeUpdates).length > 0) {
+            await onUpdate(dupe.id, dupeUpdates);
+          }
         } catch {
           // best-effort
         }
@@ -145,9 +169,14 @@ export interface BulkEnrichmentState {
   skippedCount: number;
   totalCount: number;
   winesNeedingEnrichment: Wine[];
+  unenrichedCount: number;
   alreadyEnrichedCount: number;
   uniqueCount: number;
   dupeCount: number;
+  /** When on, previously enriched wines are included in the batch and their
+   *  AI-managed fields are refreshed (bypassing the 30-day enrichment cache). */
+  reEnrichExisting: boolean;
+  setReEnrichExisting: (v: boolean) => void;
   /** Image backfill: when on, wines missing a label image are included
    *  (even if their text is already enriched) and get an AI image search. */
   fetchImages: boolean;
@@ -167,6 +196,7 @@ export function useBulkEnrichment(
   const [results, setResults] = useState<EnrichResult[]>([]);
   const [processedCount, setProcessedCount] = useState(0);
   const [fetchImages, setFetchImages] = useState(false);
+  const [reEnrichExisting, setReEnrichExisting] = useState(false);
   const abortRef = useRef(false);
 
   const completedCount = results.filter((r) => r.status === "success").length;
@@ -175,12 +205,13 @@ export function useBulkEnrichment(
   const totalCount = results.length;
 
   const imagesMissingCount = wines.filter((w) => !w.imageUrl).length;
-  // With image backfill on, wines that only lack a photo join the batch.
+  const unenrichedCount = wines.filter((w) => !isFullyEnriched(w)).length;
+  const alreadyEnrichedCount = wines.length - unenrichedCount;
+  // Include unenriched wines; opt-in flags pull in already-enriched wines
+  // (for full AI refresh) and/or photo-less wines (for image backfill).
   const winesNeedingEnrichment = wines
-    .filter((w) => !isFullyEnriched(w) || (fetchImages && !w.imageUrl))
+    .filter((w) => reEnrichExisting || !isFullyEnriched(w) || (fetchImages && !w.imageUrl))
     .slice(0, BATCH_ENRICH_MAX);
-  const alreadyEnrichedCount =
-    wines.length - wines.filter((w) => !isFullyEnriched(w)).length;
   const uniqueCount = countUnique(winesNeedingEnrichment);
   const dupeCount = winesNeedingEnrichment.length - uniqueCount;
 
@@ -188,6 +219,7 @@ export function useBulkEnrichment(
     setRunning(false);
     setResults([]);
     setProcessedCount(0);
+    setReEnrichExisting(false);
     abortRef.current = false;
   }, []);
 
@@ -223,6 +255,7 @@ export function useBulkEnrichment(
           onUpdate,
           setResults,
           fetchImages,
+          reEnrichExisting,
           () => { abortRef.current = true; }
         );
         setProcessedCount((c) => c + 1);
@@ -236,7 +269,7 @@ export function useBulkEnrichment(
     await Promise.all(workers);
 
     setRunning(false);
-  }, [winesNeedingEnrichment, onUpdate, userId, fetchImages]);
+  }, [winesNeedingEnrichment, onUpdate, userId, fetchImages, reEnrichExisting]);
 
   return {
     running,
@@ -247,9 +280,12 @@ export function useBulkEnrichment(
     skippedCount,
     totalCount,
     winesNeedingEnrichment,
+    unenrichedCount,
     alreadyEnrichedCount,
     uniqueCount,
     dupeCount,
+    reEnrichExisting,
+    setReEnrichExisting,
     fetchImages,
     setFetchImages,
     imagesMissingCount,

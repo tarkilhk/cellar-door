@@ -76,7 +76,15 @@ export function buildInitialResults(
   });
 }
 
-/** Build the partial Wine updates from an enrichment result (non-overwriting) */
+/**
+ * Build the partial Wine updates from an enrichment result.
+ *
+ * By default (`overwrite: false`), only empty fields are filled so user-entered
+ * metadata is preserved on first-time enrichment. When re-enriching
+ * (`overwrite: true`), any non-empty AI-managed field from the fresh response
+ * replaces the previous value while personal fields (notes, tastingNotes,
+ * userRating, purchase price, tags, location, imageUrl) stay untouched.
+ */
 export function buildWineUpdates(
   wine: Wine,
   data: {
@@ -87,16 +95,20 @@ export function buildWineUpdates(
     drinkBy?: string;
     disposition?: string;
     ratings?: Wine["aiRatings"];
-  }
+  },
+  options?: { overwrite?: boolean }
 ): Partial<Wine> {
+  const overwrite = options?.overwrite === true;
   const updates: Partial<Wine> = {};
-  if (!wine.description && data.description) updates.description = data.description;
-  if (!wine.foodPairings && data.foodPairings) updates.foodPairings = data.foodPairings;
-  if (!wine.retailPrice && data.estimatedPrice) updates.retailPrice = data.estimatedPrice;
-  if (!wine.drinkWindow && data.drinkWindow) updates.drinkWindow = data.drinkWindow;
-  if (!wine.drinkBy && data.drinkBy) updates.drinkBy = data.drinkBy;
-  if (!wine.disposition && data.disposition) updates.disposition = data.disposition;
-  if (!wine.aiRatings && data.ratings) updates.aiRatings = data.ratings;
+  if ((overwrite || !wine.description) && data.description) updates.description = data.description;
+  if ((overwrite || !wine.foodPairings) && data.foodPairings) updates.foodPairings = data.foodPairings;
+  if ((overwrite || !wine.retailPrice) && data.estimatedPrice && data.estimatedPrice > 0) {
+    updates.retailPrice = data.estimatedPrice;
+  }
+  if ((overwrite || !wine.drinkWindow) && data.drinkWindow) updates.drinkWindow = data.drinkWindow;
+  if ((overwrite || !wine.drinkBy) && data.drinkBy) updates.drinkBy = data.drinkBy;
+  if ((overwrite || !wine.disposition) && data.disposition) updates.disposition = data.disposition;
+  if ((overwrite || !wine.aiRatings) && data.ratings) updates.aiRatings = data.ratings;
   // Always stamp aiEnrichedAt so `isFullyEnriched` returns true next time,
   // even if AI returned empty values for obscure wines (otherwise they'd
   // re-enrich on every refresh).
@@ -104,8 +116,13 @@ export function buildWineUpdates(
   return updates;
 }
 
-/** Build a wine input object for the AI enrichment call */
-export function buildWineInput(wine: Wine) {
+/**
+ * Build a wine input object for the AI enrichment call.
+ * Pass `{ fresh: true }` when re-enriching so previously generated description
+ * and drinkBy values don't anchor the fresh AI response.
+ */
+export function buildWineInput(wine: Wine, options?: { fresh?: boolean }) {
+  const fresh = options?.fresh === true;
   return {
     name: wine.name,
     winery: wine.winery,
@@ -114,8 +131,8 @@ export function buildWineInput(wine: Wine) {
     region: wine.region,
     country: wine.country,
     grapeVariety: wine.grapeVariety,
-    description: wine.description,
-    drinkBy: wine.drinkBy,
+    description: fresh ? undefined : wine.description,
+    drinkBy: fresh ? undefined : wine.drinkBy,
     price: wine.price,
   };
 }

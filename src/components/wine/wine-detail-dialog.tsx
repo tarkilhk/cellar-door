@@ -396,21 +396,33 @@ function DetailView({
   // render (eslint-react flags this at the consumer sites).
   const wineInput = useMemo(() => buildWineInput(wine), [wine]);
 
+  const alreadyEnriched = Boolean(wine.aiEnrichedAt);
+
   // ── Single unified AI enrichment handler ──
-  // Once a wine has been AI-enriched (aiEnrichedAt set), the enrich button is
-  // hidden entirely — re-enriching is not allowed.
+  // First-time enrich preserves user-entered fields and may hit the 30-day
+  // cache. Re-enriching an already-enriched wine bypasses the cache, omits
+  // stale description/drinkBy from the prompt, and refreshes AI-managed fields
+  // while leaving personal notes, ratings, and purchase price untouched.
   const handleEnrich = useCallback(async () => {
     if (!onUpdate) return;
-    if (wine.aiEnrichedAt) return; // Defensive — UI already hides the button
+    const isReEnrich = Boolean(wine.aiEnrichedAt);
     setEnriching(true);
     try {
-      const result = await aiEnrichWine(wineInput, userId ?? undefined);
+      const enrichInput = isReEnrich
+        ? buildWineInput(wine, { fresh: true })
+        : wineInput;
+      const result = await aiEnrichWine(
+        enrichInput,
+        userId ?? undefined,
+        isReEnrich ? { forceRefresh: true } : undefined
+      );
       if (result.success) {
-        // Shared non-overwriting merge from the bulk-enrichment builder
-        // (never overwrites user-entered fields), with one deliberate
-        // difference: single-wine enrich refreshes the AI rating estimate
-        // even when one already exists; bulk keeps the first estimate.
-        const updates = buildWineUpdates(wine, result.data);
+        // Shared merge from the bulk-enrichment builder: first-time enrich is
+        // non-overwriting (except refreshing aiRatings); explicit re-enrich
+        // refreshes all AI-managed fields that the provider returns.
+        const updates = buildWineUpdates(wine, result.data, {
+          overwrite: isReEnrich,
+        });
         if (result.data.ratings) updates.aiRatings = result.data.ratings;
 
         // Also fetch a label image if the wine doesn't have one (PREMIUM only — uses expensive grounding)
@@ -420,7 +432,11 @@ function DetailView({
         }
 
         onUpdate(updates);
-        toast.success("Wine enriched with AI data");
+        toast.success(
+          isReEnrich
+            ? "Wine re-enriched with fresh AI data"
+            : "Wine enriched with AI data"
+        );
       } else {
         toast.error(
           result.error?.includes("UPGRADE_REQUIRED")
@@ -640,27 +656,31 @@ function DetailView({
               Edit
             </Button>
           )}
-          {onUpdate && hasAI && !wine.aiEnrichedAt && (
+          {onUpdate && hasAI && (
             <Button
               variant="ai"
               className="h-11 gap-2"
               onClick={handleEnrich}
               disabled={enriching}
-              title="AI-enrich this wine"
+              title={
+                alreadyEnriched
+                  ? "Re-run AI enrichment for this wine"
+                  : "AI-enrich this wine"
+              }
             >
               {enriching ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
                 <Sparkles className="h-4 w-4" />
               )}
-              {enriching ? "Enriching..." : "Enrich"}
+              {enriching
+                ? alreadyEnriched
+                  ? "Re-enriching..."
+                  : "Enriching..."
+                : alreadyEnriched
+                  ? "Re-enrich"
+                  : "Enrich"}
             </Button>
-          )}
-          {onUpdate && hasAI && wine.aiEnrichedAt && (
-            <div className="flex items-center justify-center h-11 gap-1.5 rounded-lg border border-green-300/50 bg-green-50/50 dark:bg-green-950/20 dark:border-green-800/30 text-xs text-green-700 dark:text-green-400 font-medium">
-              <Sparkles className="h-3.5 w-3.5" />
-              AI Enriched
-            </div>
           )}
           {onUpdate && !tierHasAI && (
             <div className="col-span-1">

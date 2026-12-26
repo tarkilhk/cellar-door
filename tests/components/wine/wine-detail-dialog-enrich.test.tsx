@@ -233,4 +233,101 @@ describe("WineDetailDialog — AI enrichment merge", () => {
     );
     expect(onUpdate).not.toHaveBeenCalled();
   });
+
+  it("allows re-enriching a previously enriched wine, bypassing cache and refreshing AI fields", async () => {
+    aiEnrichWine.mockResolvedValue(
+      enrichmentPayload({
+        description: "Fresh AI description",
+        foodPairings: "Roast duck, aged Comté",
+        estimatedPrice: 72,
+        disposition: "H",
+        drinkBy: "2032",
+        drinkWindow: "2028-2032",
+        ratings: FRESH_RATINGS,
+      })
+    );
+    const onUpdate = vi.fn<(updates: Partial<Wine>) => void>();
+    renderDialog(
+      makeWine({
+        aiEnrichedAt: "2026-01-01T00:00:00.000Z",
+        description: "Old AI description",
+        foodPairings: "Old pairings",
+        retailPrice: 40,
+        disposition: "D",
+        drinkBy: "2027",
+        drinkWindow: "2024-2027",
+        aiRatings: EXISTING_RATINGS,
+        imageUrl: "https://example.com/label.png",
+        notes: "Bought at winery",
+        price: 50,
+      }),
+      onUpdate
+    );
+
+    const reEnrichBtn = await screen.findByRole("button", { name: /^re-enrich$/i });
+    expect(reEnrichBtn).toBeEnabled();
+    fireEvent.click(reEnrichBtn);
+
+    await waitFor(() => expect(onUpdate).toHaveBeenCalledTimes(1));
+
+    // Must force-refresh and omit stale description/drinkBy from the prompt input
+    expect(aiEnrichWine).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "Merge Wine",
+        winery: "Merge Winery",
+        description: undefined,
+        drinkBy: undefined,
+      }),
+      "u1",
+      { forceRefresh: true }
+    );
+
+    const updates = onUpdate.mock.calls[0][0] as Record<string, unknown>;
+    expect(updates.description).toBe("Fresh AI description");
+    expect(updates.foodPairings).toBe("Roast duck, aged Comté");
+    expect(updates.retailPrice).toBe(72);
+    expect(updates.disposition).toBe("H");
+    expect(updates.drinkBy).toBe("2032");
+    expect(updates.drinkWindow).toBe("2028-2032");
+    expect(updates.aiRatings).toEqual(FRESH_RATINGS);
+    expect(updates.aiEnrichedAt).toEqual(expect.any(String));
+    // Personal fields are never overwritten
+    expect(updates.notes).toBeUndefined();
+    expect(updates.price).toBeUndefined();
+    expect(toast.success).toHaveBeenCalledWith("Wine re-enriched with fresh AI data");
+  });
+
+  it("keeps existing fields intact when re-enrich returns empty values for them", async () => {
+    aiEnrichWine.mockResolvedValue(
+      enrichmentPayload({
+        description: "",
+        foodPairings: "",
+        estimatedPrice: 0,
+        disposition: "",
+        drinkBy: "",
+        drinkWindow: "",
+        ratings: null,
+      })
+    );
+    const onUpdate = vi.fn<(updates: Partial<Wine>) => void>();
+    renderDialog(
+      makeWine({
+        aiEnrichedAt: "2026-01-01T00:00:00.000Z",
+        description: "Keep me",
+        foodPairings: "Keep pairings",
+        retailPrice: 40,
+        imageUrl: "https://example.com/label.png",
+      }),
+      onUpdate
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /^re-enrich$/i }));
+
+    await waitFor(() => expect(onUpdate).toHaveBeenCalledTimes(1));
+    const updates = onUpdate.mock.calls[0][0] as Record<string, unknown>;
+    expect(updates.description).toBeUndefined();
+    expect(updates.foodPairings).toBeUndefined();
+    expect(updates.retailPrice).toBeUndefined();
+    expect(updates.aiEnrichedAt).toEqual(expect.any(String));
+  });
 });

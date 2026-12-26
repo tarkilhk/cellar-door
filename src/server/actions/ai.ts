@@ -446,9 +446,11 @@ export async function aiEstimateCriticScores(
 /** Unified wine enrichment — description, pairings, price, drink window, scores in one call */
 export async function aiEnrichWine(
   wine: WineDataInput,
-  _userId?: string
+  _userId?: string,
+  options?: { forceRefresh?: boolean }
 ): Promise<AIResult<AiWineEnrichmentResult>> {
   const isDemo = await isDemoRequest();
+  const forceRefresh = options?.forceRefresh === true;
 
   if (!isDemo) {
     // Enforce auth before revealing provider config or reading shared cache.
@@ -468,8 +470,9 @@ export async function aiEnrichWine(
       };
     }
 
-    // Pre-lookup: check enrichment cache (30-day TTL) before calling AI
-    if (wine.winery && wine.name) {
+    // Pre-lookup: check enrichment cache (30-day TTL) before calling AI,
+    // unless the caller explicitly asked to force a fresh AI enrichment.
+    if (!forceRefresh && wine.winery && wine.name) {
       const { getEnrichmentCache } = await import("@/lib/ai/cache");
       const cached = await getEnrichmentCache(wine.winery, wine.name, wine.vintage ?? null);
       if (cached) {

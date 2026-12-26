@@ -51,9 +51,12 @@ export function BulkEnrichDialog({
     skippedCount,
     totalCount,
     winesNeedingEnrichment,
+    unenrichedCount,
     alreadyEnrichedCount,
     uniqueCount,
     dupeCount,
+    reEnrichExisting,
+    setReEnrichExisting,
     fetchImages,
     setFetchImages,
     imagesMissingCount,
@@ -112,7 +115,27 @@ export function BulkEnrichDialog({
                 alreadyEnrichedCount={alreadyEnrichedCount}
                 uniqueCount={uniqueCount}
                 dupeCount={dupeCount}
+                reEnrichExisting={reEnrichExisting}
               />
+              {alreadyEnrichedCount > 0 && (
+                <label className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/30 px-3 py-2.5 text-sm cursor-pointer select-none has-[:checked]:border-amber-500/40 has-[:checked]:bg-amber-500/5 transition-colors">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 h-4 w-4 accent-amber-500"
+                    checked={reEnrichExisting}
+                    onChange={(e) => setReEnrichExisting(e.target.checked)}
+                  />
+                  <span>
+                    Re-enrich already-enriched wines
+                    <span className="block text-xs text-muted-foreground">
+                      Include {alreadyEnrichedCount} previously enriched{" "}
+                      {alreadyEnrichedCount === 1 ? "wine" : "wines"} and refresh
+                      AI-generated details (bypasses cache). Personal notes,
+                      ratings, and purchase price stay untouched.
+                    </span>
+                  </span>
+                </label>
+              )}
               {/* Image backfill — pulls in wines that only lack a photo.
                   canUseAi respects both the tier flag and the AI toggle. */}
               {canUseAi("aiFindImage") && imagesMissingCount > 0 && (
@@ -164,7 +187,9 @@ export function BulkEnrichDialog({
                 className="gap-1.5"
               >
                 <Sparkles className="h-4 w-4" />
-                Enrich {winesNeedingEnrichment.length} Wines
+                {reEnrichExisting && unenrichedCount === 0
+                  ? `Re-enrich ${winesNeedingEnrichment.length} ${winesNeedingEnrichment.length === 1 ? "Wine" : "Wines"}`
+                  : `Enrich ${winesNeedingEnrichment.length} ${winesNeedingEnrichment.length === 1 ? "Wine" : "Wines"}`}
               </Button>
             </>
           )}
