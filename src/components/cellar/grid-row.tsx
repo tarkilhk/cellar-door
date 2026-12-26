@@ -208,28 +208,34 @@ export const GridRow = memo(function GridRow({
         <div
           className="relative pb-1 w-full"
           data-staggered-interleaved="true"
-          style={{ minWidth: staggeredWidth, height: staggeredHeight + 4 }}
+          style={{ minWidth: staggeredWidth }}
         >
-          {/* Back row (odd indices) rendered first in DOM order; neither row
-              wrapper sets z-index so hovering or highlighting a back bottle
-              lifts it cleanly above the front row. */}
           <div
-            className="absolute top-0 flex items-center"
-            data-tier="back"
-            style={{ left: backOffsetLeftPx, gap: backGapPx }}
+            className="relative mx-auto"
+            data-row-track="true"
+            style={{ width: staggeredWidth, height: staggeredHeight }}
           >
-            {backCells}
-          </div>
-          <div
-            className="absolute bottom-1 left-0 flex items-center"
-            data-tier="front"
-            style={{ gap: frontGapPx }}
-          >
-            {frontCells}
+            {/* Back row (odd indices) rendered first in DOM order; neither row
+                wrapper sets z-index so hovering or highlighting a back bottle
+                lifts it cleanly above the front row. */}
+            <div
+              className="absolute inset-bs-0 flex items-center"
+              data-tier="back"
+              style={{ insetInlineStart: backOffsetLeftPx, gap: backGapPx }}
+            >
+              {backCells}
+            </div>
+            <div
+              className="absolute inset-be-0 start-0 flex items-center"
+              data-tier="front"
+              style={{ gap: frontGapPx }}
+            >
+              {frontCells}
+            </div>
           </div>
           {!isLastRow && (
             <div
-              className="absolute bottom-[-2px] left-0 right-0 h-[3px] rounded-b-sm pointer-events-none z-0"
+              className="absolute inset-be-[-2px] inset-x-0 h-[3px] rounded-b-sm pointer-events-none z-0"
               style={{
                 background: `linear-gradient(90deg, var(--rack-shelf-edge) 0%, var(--rack-shelf) 50%, var(--rack-shelf-edge) 100%)`,
               }}
@@ -237,11 +243,13 @@ export const GridRow = memo(function GridRow({
           )}
         </div>
       ) : (
-        <div className="flex gap-0.5 relative">
-          {flatCells}
+        <div className="relative w-full">
+          <div className="mx-auto flex w-fit gap-0.5" data-row-track="true">
+            {flatCells}
+          </div>
           {!isLastRow && (
             <div
-              className="absolute bottom-[-2px] left-0 right-0 h-[3px] rounded-b-sm pointer-events-none z-0"
+              className="absolute inset-be-[-2px] inset-x-0 h-[3px] rounded-b-sm pointer-events-none z-0"
               style={{
                 background: `linear-gradient(90deg, var(--rack-shelf-edge) 0%, var(--rack-shelf) 50%, var(--rack-shelf-edge) 100%)`,
               }}

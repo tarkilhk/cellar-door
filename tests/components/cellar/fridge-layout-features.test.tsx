@@ -401,4 +401,70 @@ describe("Fridge layout features (Issues #3, #4, #5, #6)", () => {
     fireEvent.click(emptyBackSvg!);
     expect(onEmptySlotClick).toHaveBeenCalledWith(3);
   });
+
+  it("centers narrower shelves horizontally within the fridge width for both staggered interleaved and regular rows", () => {
+    const wall = makeWall();
+    const cab = makeCabinet({
+      id: "c-mixed",
+      zoneId: "z-upper",
+      name: "Upper",
+      rows: 4,
+      cols: 11,
+      rowConfigs: [
+        { row: 0, label: "Loire", interleaved: true, leftOrientation: "base" },
+        { row: 1, label: "NZ-AU / AU-DE-CH", cols: 9, interleaved: true, leftOrientation: "base" },
+        { row: 2, label: "Wide Flat", cols: 6 },
+        { row: 3, label: "Narrow Flat", cols: 4 },
+      ],
+    });
+
+    const { container } = render(
+      <TooltipProvider>
+        <DragDropProvider>
+          <ViewModeGrid
+            wallCabinets={[cab]}
+            selectedWall={wall}
+            walls={[wall]}
+            cabinets={[cab]}
+            displayWines={[]}
+            moveMode={false}
+            highlightedWineId={null}
+            allTags={[]}
+            onWineClick={vi.fn()}
+            onWineLongPress={vi.fn()}
+            onWineDrop={vi.fn()}
+            onSlotClick={vi.fn()}
+            onDepthSlotClick={vi.fn()}
+            onBulkZoneClick={vi.fn()}
+            onEnterEditMode={vi.fn()}
+            onWallChanges={vi.fn().mockResolvedValue(undefined)}
+            onWallsChanged={vi.fn().mockResolvedValue(undefined)}
+            onAddWine={vi.fn().mockResolvedValue(undefined)}
+          />
+        </DragDropProvider>
+      </TooltipProvider>
+    );
+
+    const tracks = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-row-track="true"]')
+    );
+    expect(tracks).toHaveLength(4);
+
+    // Every row track is horizontally centered inside a full-width shelf wrapper
+    for (const track of tracks) {
+      expect(track.className).toContain("mx-auto");
+      expect(track.parentElement?.className).toContain("w-full");
+    }
+
+    // Staggered 6+5 row track is 260px; narrower 5+4 row track is 216px
+    expect(tracks[0].style.width).toBe("260px");
+    expect(tracks[1].style.width).toBe("216px");
+    expect(tracks[1].querySelector('[data-tier="front"]')?.querySelectorAll('[role="button"]')).toHaveLength(5);
+    expect(tracks[1].querySelector('[data-tier="back"]')?.querySelectorAll('[role="button"]')).toHaveLength(4);
+
+    // Regular flat rows shrink-wrap with w-fit so mx-auto centers shorter rows
+    expect(tracks[2].className).toContain("w-fit");
+    expect(tracks[3].className).toContain("w-fit");
+    expect(tracks[3].querySelectorAll('[role="button"]')).toHaveLength(4);
+  });
 });
