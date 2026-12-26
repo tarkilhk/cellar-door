@@ -1,15 +1,20 @@
 "use client";
 
 import { useState } from "react";
-import { GripVertical, Trash2, Plus, Minus } from "lucide-react";
+import { GripVertical, Trash2, Plus, Minus, ArrowUp, ArrowDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useEditMode } from "./edit-mode-context";
 import { useTouchDrag } from "@/hooks/use-touch-drag";
+import { pruneRowMetadataForRows } from "@/lib/cellar/layout";
+import type { WallZone } from "@/types/wine";
 import type { ReactNode } from "react";
 
 interface SectionEditorWrapperProps {
   sectionId: string;
+  sectionIndex: number;
+  totalSections: number;
+  zones?: WallZone[];
   children: ReactNode;
   /** Number of wines that would be unassigned if grid shrinks */
   outOfBoundsCount?: number;
@@ -20,6 +25,9 @@ const clamp = (v: number, min: number, max: number) =>
 
 export function SectionEditorWrapper({
   sectionId,
+  sectionIndex,
+  totalSections,
+  zones = [],
   children,
   outOfBoundsCount = 0,
 }: SectionEditorWrapperProps) {
@@ -28,6 +36,7 @@ export function SectionEditorWrapper({
     selectSection,
     updateDraft,
     removeDraft,
+    moveDraft,
     draftSections,
   } = useEditMode();
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -46,27 +55,29 @@ export function SectionEditorWrapper({
     const newRows = axis === "row" ? clamp(draft.rows + delta, 1, 20) : draft.rows;
     const newCols = axis === "col" ? clamp(draft.cols + delta, 1, 20) : draft.cols;
 
-    // Filter storage rows that would be beyond new row count
-    const filteredStorage = draft.storageRows.filter(
-      (sr) => sr.row < newRows
-    );
+    // Prune row-bound metadata beyond newRows so shrinking never silently
+    // reassigns a shelf label or size to another row.
+    const filteredStorage = pruneRowMetadataForRows(draft.storageRows, newRows);
+    const filteredSizes = pruneRowMetadataForRows(draft.rowSizes, newRows);
+    const filteredConfigs = pruneRowMetadataForRows(draft.rowConfigs, newRows);
 
     updateDraft(sectionId, {
       rows: newRows,
       cols: newCols,
       storageRows: filteredStorage,
+      rowSizes: filteredSizes,
+      rowConfigs: filteredConfigs,
     });
 
-    // Select this section when adjusting
     if (!isSelected) selectSection(sectionId);
   };
 
   return (
     <div
       className={cn(
-        "relative group/editor transition-all inline-block",
-        isSelected && "ring-2 ring-primary rounded-xl mx-12 mb-14",
-        !isSelected && "mx-2",
+        "relative group/editor transition-all inline-block max-w-full",
+        isSelected && "ring-2 ring-primary rounded-xl sm:mx-12 mb-14",
+        !isSelected && "mx-1 sm:mx-2",
         isDragging && "opacity-50"
       )}
       onClick={(e) => {
@@ -74,80 +85,133 @@ export function SectionEditorWrapper({
         selectSection(sectionId);
       }}
     >
-      {/* Drag handle for reorder */}
+      {/* Top edit bar: accessible touch & keyboard reorder + optional zone selector + delete */}
       <div
-        {...dragHandleProps}
-        className="absolute -top-3 left-1/2 -translate-x-1/2 z-20 cursor-grab active:cursor-grabbing bg-card border border-border rounded-full p-1 shadow-sm opacity-0 group-hover/editor:opacity-100 transition-opacity"
-        style={dragHandleProps.style}
+        className="flex flex-wrap items-center justify-between gap-1.5 mb-1.5 px-1"
+        onClick={(e) => e.stopPropagation()}
       >
-        <GripVertical className="h-3.5 w-3.5 text-muted-foreground" />
-      </div>
+        <div className="flex items-center gap-1">
+          <div
+            {...dragHandleProps}
+            className="cursor-grab active:cursor-grabbing bg-card border border-border rounded p-1 shadow-xs"
+            style={dragHandleProps.style}
+            title="Drag to reorder section"
+          >
+            <GripVertical className="h-3.5 w-3.5 text-muted-foreground" />
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            className="h-7 w-7"
+            disabled={sectionIndex <= 0}
+            aria-label={`Move ${draft.name} up`}
+            title="Move earlier / up"
+            onClick={() => moveDraft(sectionId, -1)}
+          >
+            <ArrowUp className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            className="h-7 w-7"
+            disabled={sectionIndex >= totalSections - 1}
+            aria-label={`Move ${draft.name} down`}
+            title="Move later / down"
+            onClick={() => moveDraft(sectionId, 1)}
+          >
+            <ArrowDown className="h-3.5 w-3.5" />
+          </Button>
+        </div>
 
-      {/* Delete button */}
-      <div className="absolute -top-3 -right-3 z-20 opacity-0 group-hover/editor:opacity-100 transition-opacity">
-        {showDeleteConfirm ? (
-          <div className="flex items-center gap-1 bg-card border border-destructive rounded-lg px-2 py-1 shadow-md">
-            <span className="text-xs text-destructive font-medium">
-              Delete?
-            </span>
+        <div className="flex items-center gap-1.5">
+          {zones.length > 0 && (
+            <select
+              aria-label={`Zone for ${draft.name}`}
+              value={draft.zoneId ?? ""}
+              onChange={(e) =>
+                updateDraft(sectionId, {
+                  zoneId: e.target.value ? e.target.value : null,
+                })
+              }
+              className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+            >
+              <option value="">Unassigned</option>
+              {zones.map((z) => (
+                <option key={z.id} value={z.id}>
+                  {z.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {showDeleteConfirm ? (
+            <div className="flex items-center gap-1 bg-card border border-destructive rounded-lg px-2 py-0.5 shadow-sm">
+              <span className="text-xs text-destructive font-medium">Delete?</span>
+              <Button
+                size="icon"
+                variant="destructive"
+                className="h-6 w-6"
+                aria-label={`Confirm delete ${draft.name}`}
+                onClick={() => {
+                  removeDraft(sectionId);
+                  setShowDeleteConfirm(false);
+                }}
+              >
+                <Trash2 className="h-3 w-3" />
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                className="h-6 w-6"
+                aria-label="Cancel delete"
+                onClick={() => setShowDeleteConfirm(false)}
+              >
+                <span className="text-xs">✕</span>
+              </Button>
+            </div>
+          ) : (
             <Button
               size="icon"
               variant="destructive"
-              className="h-5 w-5"
-              onClick={(e) => {
-                e.stopPropagation();
-                removeDraft(sectionId);
-                setShowDeleteConfirm(false);
-              }}
+              className="h-7 w-7"
+              aria-label={`Delete ${draft.name}`}
+              onClick={() => setShowDeleteConfirm(true)}
             >
-              <Trash2 className="h-3 w-3" />
+              <Trash2 className="h-3.5 w-3.5" />
             </Button>
-            <Button
-              size="icon"
-              variant="ghost"
-              className="h-5 w-5"
-              onClick={(e) => {
-                e.stopPropagation();
-                setShowDeleteConfirm(false);
-              }}
-            >
-              <span className="text-xs">✕</span>
-            </Button>
-          </div>
-        ) : (
-          <Button
-            size="icon"
-            variant="outline"
-            className="h-6 w-6 rounded-full bg-card hover:bg-destructive hover:text-destructive-foreground shadow-sm"
-            onClick={(e) => {
-              e.stopPropagation();
-              setShowDeleteConfirm(true);
-            }}
-          >
-            <Trash2 className="h-3 w-3" />
-          </Button>
-        )}
+          )}
+        </div>
       </div>
 
       {/* ========= +/- Resize Controls ========= */}
 
-      {/* Column controls — left side */}
+      {/* Column controls — left side on wider screens, inline below on narrow screens */}
       {isSelected && (
-        <div className="absolute top-1/2 -left-11 -translate-y-1/2 z-20 flex flex-col items-center gap-1">
+        <div className="hidden sm:flex absolute top-1/2 -left-11 -translate-y-1/2 z-20 flex-col items-center gap-1">
           <button
             type="button"
-            className="h-9 w-9 rounded-full flex items-center justify-center bg-primary text-primary-foreground shadow-[0_0_10px_2px] shadow-primary/50 hover:shadow-[0_0_14px_4px] hover:shadow-primary/60 hover:scale-105 active:scale-95 transition-all duration-150 disabled:opacity-30 disabled:shadow-none text-sm font-bold"
-            onClick={(e) => { e.stopPropagation(); adjustSize("col", 1); }}
+            className="h-9 w-9 rounded-full flex items-center justify-center bg-primary text-primary-foreground shadow-[0_0_10px_2px] shadow-primary/50 hover:scale-105 active:scale-95 transition-all duration-150 disabled:opacity-30 text-sm font-bold"
+            onClick={(e) => {
+              e.stopPropagation();
+              adjustSize("col", 1);
+            }}
             disabled={draft.cols >= 20}
             aria-label="Add column"
           >
             <Plus className="h-4 w-4" />
           </button>
-          <span className="text-xs font-bold text-foreground bg-card border border-border rounded-full min-w-[1.5rem] text-center py-0.5 shadow-sm">{draft.cols}</span>
+          <span className="text-xs font-bold text-foreground bg-card border border-border rounded-full min-w-[1.5rem] text-center py-0.5 shadow-sm">
+            {draft.cols}
+          </span>
           <button
             type="button"
-            className="h-9 w-9 rounded-full flex items-center justify-center bg-primary text-primary-foreground shadow-[0_0_10px_2px] shadow-primary/50 hover:shadow-[0_0_14px_4px] hover:shadow-primary/60 hover:scale-105 active:scale-95 transition-all duration-150 disabled:opacity-30 disabled:shadow-none text-sm font-bold"
-            onClick={(e) => { e.stopPropagation(); adjustSize("col", -1); }}
+            className="h-9 w-9 rounded-full flex items-center justify-center bg-primary text-primary-foreground shadow-[0_0_10px_2px] shadow-primary/50 hover:scale-105 active:scale-95 transition-all duration-150 disabled:opacity-30 text-sm font-bold"
+            onClick={(e) => {
+              e.stopPropagation();
+              adjustSize("col", -1);
+            }}
             disabled={draft.cols <= 1}
             aria-label="Remove column"
           >
@@ -156,28 +220,69 @@ export function SectionEditorWrapper({
         </div>
       )}
 
-      {/* Row controls — bottom */}
+      {/* Row (and mobile column) controls — bottom */}
       {isSelected && (
-        <div className="absolute -bottom-12 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1">
-          <button
-            type="button"
-            className="h-9 w-9 rounded-full flex items-center justify-center bg-primary text-primary-foreground shadow-[0_0_10px_2px] shadow-primary/50 hover:shadow-[0_0_14px_4px] hover:shadow-primary/60 hover:scale-105 active:scale-95 transition-all duration-150 disabled:opacity-30 disabled:shadow-none text-sm font-bold"
-            onClick={(e) => { e.stopPropagation(); adjustSize("row", -1); }}
-            disabled={draft.rows <= 1}
-            aria-label="Remove row"
-          >
-            <Minus className="h-4 w-4" />
-          </button>
-          <span className="text-xs font-bold text-foreground bg-card border border-border rounded-full min-w-[1.5rem] text-center py-0.5 shadow-sm">{draft.rows}</span>
-          <button
-            type="button"
-            className="h-9 w-9 rounded-full flex items-center justify-center bg-primary text-primary-foreground shadow-[0_0_10px_2px] shadow-primary/50 hover:shadow-[0_0_14px_4px] hover:shadow-primary/60 hover:scale-105 active:scale-95 transition-all duration-150 disabled:opacity-30 disabled:shadow-none text-sm font-bold"
-            onClick={(e) => { e.stopPropagation(); adjustSize("row", 1); }}
-            disabled={draft.rows >= 20}
-            aria-label="Add row"
-          >
-            <Plus className="h-4 w-4" />
-          </button>
+        <div className="absolute -bottom-12 left-0 sm:left-1/2 sm:-translate-x-1/2 z-20 flex items-center gap-3 whitespace-nowrap">
+          <div className="flex items-center gap-1">
+            <span className="text-[10px] text-muted-foreground mr-0.5">Rows</span>
+            <button
+              type="button"
+              className="h-8 w-8 rounded-full flex items-center justify-center bg-primary text-primary-foreground shadow-sm hover:scale-105 active:scale-95 transition-all disabled:opacity-30 text-sm font-bold"
+              onClick={(e) => {
+                e.stopPropagation();
+                adjustSize("row", -1);
+              }}
+              disabled={draft.rows <= 1}
+              aria-label="Remove row"
+            >
+              <Minus className="h-3.5 w-3.5" />
+            </button>
+            <span className="text-xs font-bold text-foreground bg-card border border-border rounded-full min-w-[1.5rem] text-center py-0.5 shadow-sm">
+              {draft.rows}
+            </span>
+            <button
+              type="button"
+              className="h-8 w-8 rounded-full flex items-center justify-center bg-primary text-primary-foreground shadow-sm hover:scale-105 active:scale-95 transition-all disabled:opacity-30 text-sm font-bold"
+              onClick={(e) => {
+                e.stopPropagation();
+                adjustSize("row", 1);
+              }}
+              disabled={draft.rows >= 20}
+              aria-label="Add row"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="flex sm:hidden items-center gap-1">
+            <span className="text-[10px] text-muted-foreground mr-0.5">Cols</span>
+            <button
+              type="button"
+              className="h-8 w-8 rounded-full flex items-center justify-center bg-primary text-primary-foreground shadow-sm disabled:opacity-30"
+              onClick={(e) => {
+                e.stopPropagation();
+                adjustSize("col", -1);
+              }}
+              disabled={draft.cols <= 1}
+              aria-label="Remove column (mobile)"
+            >
+              <Minus className="h-3.5 w-3.5" />
+            </button>
+            <span className="text-xs font-bold text-foreground bg-card border border-border rounded-full min-w-[1.5rem] text-center py-0.5 shadow-sm">
+              {draft.cols}
+            </span>
+            <button
+              type="button"
+              className="h-8 w-8 rounded-full flex items-center justify-center bg-primary text-primary-foreground shadow-sm disabled:opacity-30"
+              onClick={(e) => {
+                e.stopPropagation();
+                adjustSize("col", 1);
+              }}
+              disabled={draft.cols >= 20}
+              aria-label="Add column (mobile)"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       )}
 

@@ -1,22 +1,26 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Grid3X3, Archive } from "lucide-react";
+import { Grid3X3, Archive, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Stepper } from "./stepper";
 import { CASE_SIZES, BOTTLE_SIZE_SHORT } from "@/types/constants";
-import type { StorageRow, BottleSize } from "@/types/wine";
+import type { StorageRow, BottleSize, RowConfig, BottleOrientation } from "@/types/wine";
 import { BOTTLE_SIZE_ORDER } from "@/types/wine";
 import { cn } from "@/lib/utils";
 
 interface RowConfigPopoverProps {
   rowIndex: number;
+  shelfNumber?: number;
   currentType: "slots" | "bulk";
   storageRow?: StorageRow;
+  /** Section-default cols and depth */
   cols: number;
   depth: number;
+  rowConfig?: RowConfig;
   onChangeType: (type: "slots" | "bulk") => void;
   onUpdateStorageRow: (updates: Partial<StorageRow>) => void;
+  onUpdateRowConfig?: (updates: Partial<RowConfig>) => void;
   /** Max bottle size this row's slots accept (slot rows only). */
   rowMaxSize?: BottleSize;
   onChangeRowMaxSize?: (maxSize: BottleSize) => void;
@@ -28,24 +32,25 @@ interface RowConfigPopoverProps {
 function computePosition(anchorRect: DOMRect | null | undefined): React.CSSProperties {
   if (!anchorRect) return {};
 
-  const popoverWidth = 260;
-  const popoverHeight = 200;
+  const popoverWidth = Math.min(300, Math.max(240, window.innerWidth - 16));
+  const popoverHeight = 360;
   const pad = 8;
 
-  // Try positioning to the right of the badge
+  // On narrow screens center horizontally so the input is never clipped off-screen
+  if (window.innerWidth <= 480) {
+    const top = Math.max(pad, Math.min(anchorRect.bottom + 6, window.innerHeight - popoverHeight - pad));
+    return { top, left: Math.max(pad, (window.innerWidth - popoverWidth) / 2), width: popoverWidth };
+  }
+
   let left = anchorRect.right + pad;
-  // If it would overflow the right edge, position to the left of the badge
   if (left + popoverWidth > window.innerWidth - pad) {
     left = Math.max(pad, anchorRect.left - popoverWidth - pad);
   }
 
-  // Try positioning below the badge top
   let top = anchorRect.top;
-  // If it would overflow the bottom, push it up
   if (top + popoverHeight > window.innerHeight - pad) {
     top = Math.max(pad, window.innerHeight - popoverHeight - pad);
   }
-  // Ensure it's not above viewport
   top = Math.max(pad, top);
 
   return { top, left };
@@ -53,12 +58,15 @@ function computePosition(anchorRect: DOMRect | null | undefined): React.CSSPrope
 
 export function RowConfigPopover({
   rowIndex,
+  shelfNumber,
   currentType,
   storageRow,
   cols,
   depth,
+  rowConfig,
   onChangeType,
   onUpdateStorageRow,
+  onUpdateRowConfig,
   rowMaxSize = "standard",
   onChangeRowMaxSize,
   onClose,
@@ -69,11 +77,18 @@ export function RowConfigPopover({
     computePosition(anchorRect)
   );
 
-  // Recompute position after mount to account for actual popover size
   useEffect(() => {
     if (!ref.current || !anchorRect) return;
     const rect = ref.current.getBoundingClientRect();
     const pad = 8;
+
+    if (window.innerWidth <= 480) {
+      const width = Math.min(320, window.innerWidth - pad * 2);
+      const left = Math.max(pad, (window.innerWidth - width) / 2);
+      const top = Math.max(pad, Math.min(anchorRect.bottom + 6, window.innerHeight - rect.height - pad));
+      setPosition({ top, left, width });
+      return;
+    }
 
     let left = anchorRect.right + pad;
     if (left + rect.width > window.innerWidth - pad) {
@@ -89,14 +104,12 @@ export function RowConfigPopover({
     setPosition({ top, left });
   }, [anchorRect]);
 
-  // Close on outside click
   useEffect(() => {
     function handleClick(e: MouseEvent) {
       if (ref.current && !ref.current.contains(e.target as Node)) {
         onClose();
       }
     }
-    // delay attaching to avoid closing from the same click that opened
     const timer = setTimeout(() => {
       document.addEventListener("mousedown", handleClick);
     }, 50);
@@ -109,6 +122,12 @@ export function RowConfigPopover({
   const boxes = storageRow?.boxes || [];
   const totalBoxCapacity = boxes.reduce((sum, b) => sum + b, 0);
   const looseCapacity = (storageRow?.capacity || 0) - totalBoxCapacity;
+
+  const effectiveCols = rowConfig?.cols ?? cols;
+  const effectiveDepth = rowConfig?.depth ?? depth;
+  const isInterleaved = rowConfig?.interleaved === true;
+  const leftOrientation: BottleOrientation =
+    rowConfig?.leftOrientation === "neck" ? "neck" : "base";
 
   const addCase = (size: number) => {
     const newBoxes = [...boxes, size];
@@ -130,53 +149,168 @@ export function RowConfigPopover({
   return (
     <div
       ref={ref}
-      className="fixed z-50 bg-popover border border-border rounded-lg shadow-lg p-3 space-y-2.5 min-w-[240px] animate-in fade-in zoom-in-95 duration-150"
+      className="fixed z-50 bg-popover border border-border rounded-lg shadow-xl p-3 space-y-3 w-[290px] max-w-[calc(100vw-16px)] max-h-[80vh] overflow-y-auto animate-in fade-in zoom-in-95 duration-150"
       style={position}
       onClick={(e) => e.stopPropagation()}
     >
-      {/* Row label + type toggle buttons */}
-      <div className="flex items-center gap-2">
-        <span className="text-xs font-semibold text-muted-foreground shrink-0">
-          Row {rowIndex + 1}
-        </span>
-        <div className="flex rounded-md border border-border overflow-hidden">
-          <button
-            type="button"
-            className={cn(
-              "flex items-center gap-1 px-2.5 py-1 text-xs font-medium transition-colors",
-              currentType === "slots"
-                ? "bg-primary text-primary-foreground"
-                : "bg-muted/50 text-muted-foreground hover:bg-muted"
-            )}
-            onClick={() => onChangeType("slots")}
-          >
-            <Grid3X3 className="h-3 w-3" />
-            Slots
-          </button>
-          <button
-            type="button"
-            className={cn(
-              "flex items-center gap-1 px-2.5 py-1 text-xs font-medium transition-colors border-l border-border",
-              currentType === "bulk"
-                ? "bg-primary text-primary-foreground"
-                : "bg-muted/50 text-muted-foreground hover:bg-muted"
-            )}
-            onClick={() => onChangeType("bulk")}
-          >
-            <Archive className="h-3 w-3" />
-            Bulk
-          </button>
+      {/* Row label + type toggle + close */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-xs font-semibold text-muted-foreground shrink-0">
+            Shelf {shelfNumber ?? rowIndex + 1}
+          </span>
+          <div className="flex rounded-md border border-border overflow-hidden">
+            <button
+              type="button"
+              className={cn(
+                "flex items-center gap-1 px-2 py-1 text-xs font-medium transition-colors",
+                currentType === "slots"
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-muted/50 text-muted-foreground hover:bg-muted"
+              )}
+              onClick={() => onChangeType("slots")}
+            >
+              <Grid3X3 className="h-3 w-3" />
+              Slots
+            </button>
+            <button
+              type="button"
+              className={cn(
+                "flex items-center gap-1 px-2 py-1 text-xs font-medium transition-colors border-l border-border",
+                currentType === "bulk"
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-muted/50 text-muted-foreground hover:bg-muted"
+              )}
+              onClick={() => onChangeType("bulk")}
+            >
+              <Archive className="h-3 w-3" />
+              Bulk
+            </button>
+          </div>
         </div>
+        <button
+          type="button"
+          className="h-6 w-6 rounded flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted shrink-0"
+          onClick={onClose}
+          aria-label="Close row settings"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
       </div>
 
-      {/* Slots info */}
+      {/* Slots config */}
       {currentType === "slots" && (
-        <div className="space-y-2">
-          <p className="text-xs text-muted-foreground">
-            {cols} columns x {depth} deep = {cols * depth} bottles
+        <div className="space-y-3">
+          {/* Shelf name (Issue #6) */}
+          {onUpdateRowConfig && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor={`shelf-label-${rowIndex}`}
+                  className="text-xs font-medium text-muted-foreground"
+                >
+                  Shelf name (optional)
+                </label>
+                {rowConfig?.label && (
+                  <button
+                    type="button"
+                    className="text-[11px] text-muted-foreground hover:text-foreground underline"
+                    onClick={() => onUpdateRowConfig({ label: "" })}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <Input
+                id={`shelf-label-${rowIndex}`}
+                value={rowConfig?.label ?? ""}
+                onChange={(e) => onUpdateRowConfig({ label: e.target.value })}
+                className="h-8 text-xs"
+                placeholder="e.g. Bordeaux, Rhône / Italy, Base"
+                maxLength={80}
+              />
+            </div>
+          )}
+
+          {/* Stacked layer note (optional) */}
+          {onUpdateRowConfig && (
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor={`shelf-layer-${rowIndex}`}
+                  className="text-xs font-medium text-muted-foreground shrink-0"
+                >
+                  Layer
+                </label>
+                <Input
+                  id={`shelf-layer-${rowIndex}`}
+                  value={rowConfig?.layer ?? ""}
+                  onChange={(e) => onUpdateRowConfig({ layer: e.target.value })}
+                  className="h-7 text-xs flex-1"
+                  placeholder="Optional (e.g. Top, Bottom)"
+                  maxLength={30}
+                />
+              </div>
+              {rowIndex > 0 && (
+                <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={rowConfig?.stackedWithPrev === true}
+                    onChange={(e) =>
+                      onUpdateRowConfig({ stackedWithPrev: e.target.checked })
+                    }
+                    className="rounded border-border"
+                  />
+                  <span>Same physical shelf as row above</span>
+                </label>
+              )}
+            </div>
+          )}
+
+          {/* Per-row bottle count (cols) and depth */}
+          {onUpdateRowConfig && (
+            <div className="grid grid-cols-2 gap-2 pt-1 border-t border-border/60">
+              <div className="space-y-1">
+                <span className="text-xs font-medium text-muted-foreground block">
+                  Positions
+                </span>
+                <Stepper
+                  value={effectiveCols}
+                  min={1}
+                  max={20}
+                  size="sm"
+                  onChange={(nextCols) =>
+                    onUpdateRowConfig({
+                      cols: nextCols === cols ? undefined : nextCols,
+                    })
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <span className="text-xs font-medium text-muted-foreground block">
+                  Depth
+                </span>
+                <Stepper
+                  value={effectiveDepth}
+                  min={1}
+                  max={6}
+                  size="sm"
+                  onChange={(nextDepth) =>
+                    onUpdateRowConfig({
+                      depth: nextDepth === depth ? undefined : nextDepth,
+                    })
+                  }
+                />
+              </div>
+            </div>
+          )}
+          <p className="text-[11px] text-muted-foreground">
+            {effectiveCols} across × {effectiveDepth} deep ={" "}
+            {effectiveCols * effectiveDepth} bottle
+            {effectiveCols * effectiveDepth !== 1 ? "s" : ""}
           </p>
-          {/* Max bottle size — the Sort Assistant only routes bottles into
-              rows that fit them (magnums need magnum/large rows). */}
+
+          {/* Max bottle size */}
           {onChangeRowMaxSize && (
             <div className="space-y-1">
               <span className="text-xs font-medium text-muted-foreground">
@@ -201,13 +335,56 @@ export function RowConfigPopover({
               </div>
             </div>
           )}
+
+          {/* Interleaved alternating orientation (Issue #3) */}
+          {onUpdateRowConfig && (
+            <div className="space-y-1.5 pt-1 border-t border-border/60">
+              <label className="flex items-center gap-2 text-xs font-medium cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={isInterleaved}
+                  onChange={(e) =>
+                    onUpdateRowConfig({
+                      interleaved: e.target.checked,
+                      leftOrientation: e.target.checked ? leftOrientation : undefined,
+                    })
+                  }
+                  className="rounded border-border"
+                />
+                <span>Interleaved (alternating necks &amp; bases)</span>
+              </label>
+              {isInterleaved && (
+                <div className="space-y-1 pl-5">
+                  <span className="text-[11px] text-muted-foreground block">
+                    Position 1 (leftmost) faces door with:
+                  </span>
+                  <div className="flex gap-1">
+                    {(["base", "neck"] as const).map((dir) => (
+                      <button
+                        key={dir}
+                        type="button"
+                        className={cn(
+                          "h-6 px-2.5 text-xs border rounded transition-colors",
+                          leftOrientation === dir
+                            ? "bg-primary text-primary-foreground border-primary"
+                            : "hover:bg-muted text-muted-foreground"
+                        )}
+                        onClick={() => onUpdateRowConfig({ leftOrientation: dir })}
+                      >
+                        {dir === "base" ? "Base (B-N-B…)" : "Neck (N-B-N…)"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
       {/* Bulk config */}
       {currentType === "bulk" && storageRow && (
         <div className="space-y-2">
-          {/* Name */}
           <div className="flex items-center gap-2">
             <span className="text-xs text-muted-foreground shrink-0">Name</span>
             <Input
@@ -218,7 +395,6 @@ export function RowConfigPopover({
             />
           </div>
 
-          {/* Total capacity */}
           <div className="flex items-center gap-2">
             <span className="text-xs text-muted-foreground shrink-0">
               Capacity
@@ -232,7 +408,6 @@ export function RowConfigPopover({
             />
           </div>
 
-          {/* Cases section */}
           <div className="space-y-1.5">
             <span className="text-xs font-medium text-muted-foreground">
               Cases
@@ -261,7 +436,6 @@ export function RowConfigPopover({
               </p>
             )}
 
-            {/* Add case buttons */}
             <div className="flex items-center gap-1.5">
               <span className="text-xs text-muted-foreground shrink-0">Add:</span>
               {CASE_SIZES.map((size) => (
@@ -276,7 +450,6 @@ export function RowConfigPopover({
               ))}
             </div>
 
-            {/* Capacity breakdown */}
             {boxes.length > 0 && (
               <p className="text-xs text-muted-foreground">
                 Cases: {totalBoxCapacity} + Loose: {Math.max(0, looseCapacity)} ={" "}

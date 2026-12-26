@@ -76,6 +76,8 @@ export async function restoreBackup(
           name: w.name ?? "Restored Wall",
           location: w.location ?? "",
           sortOrder: w.sortOrder ?? 0,
+          layoutMode: w.layoutMode === "vertical" ? "vertical" : "grid",
+          zones: (w.zones ?? []) as unknown as Prisma.InputJsonValue,
         })),
         skipDuplicates: true,
       });
@@ -87,12 +89,14 @@ export async function restoreBackup(
           id: c.id,
           userId: uid,
           wallId: c.wallId,
+          zoneId: c.zoneId ?? null,
           name: c.name ?? "Restored Section",
           rows: c.rows ?? 8,
           cols: c.cols ?? 8,
           depth: c.depth ?? 1,
           storageRows: (c.storageRows ?? []) as unknown as Prisma.InputJsonValue,
           rowSizes: (c.rowSizes ?? []) as unknown as Prisma.InputJsonValue,
+          rowConfigs: (c.rowConfigs ?? []) as unknown as Prisma.InputJsonValue,
           sortOrder: c.sortOrder ?? 0,
         })),
         skipDuplicates: true,
@@ -130,6 +134,7 @@ export async function restoreBackup(
             col: wine.col ?? null,
             depth: wine.depth ?? 0,
             zone: wine.zone ?? "",
+            orientation: wine.orientation ?? null,
             tags: wine.tags ?? [],
             tastingNotes: (wine.tastingNotes ?? undefined) as
               | Prisma.InputJsonValue

@@ -19,6 +19,7 @@ interface WineRecord {
   vintage: number | null;
   type: string;
   sparkling?: boolean | null;
+  bottleSize?: string | null;
   grapeVariety: string;
   barcode: string;
   userRating: number | null;
@@ -42,6 +43,7 @@ interface WineRecord {
   col: number | null;
   depth: number;
   zone: string;
+  orientation?: string | null;
   addedAt: unknown;
   updatedAt: unknown;
 }
@@ -62,6 +64,7 @@ export function serializeWine(wine: WineRecord) {
     vintage: wine.vintage,
     type: wine.type,
     sparkling: wine.sparkling ?? isSparklingType(wine.type ?? ""),
+    bottleSize: wine.bottleSize ?? "standard",
     grapeVariety: wine.grapeVariety,
     barcode: wine.barcode,
     userRating: wine.userRating,
@@ -85,6 +88,7 @@ export function serializeWine(wine: WineRecord) {
     col: wine.col,
     depth: wine.depth,
     zone: wine.zone,
+    orientation: wine.orientation ?? null,
     addedAt: toISODate(wine.addedAt) ?? "",
     updatedAt: toISODate(wine.updatedAt) ?? "",
   };

@@ -7,7 +7,8 @@ import {
   useCallback,
   type ReactNode,
 } from "react";
-import type { Cabinet, StorageRow, RowSize } from "@/types/wine";
+import type { Cabinet, StorageRow, RowSize, RowConfig, Wall, WallLayoutMode, WallZone } from "@/types/wine";
+import { normalizeWallZones } from "@/lib/cellar/layout";
 import {
   buildSectionChanges,
   sectionsHaveChanges,
@@ -15,7 +16,7 @@ import {
   type SectionEntry,
 } from "./section-changes";
 
-interface DraftSection {
+export interface DraftSection {
   id: string; // temp id for new sections
   name: string;
   rows: number;
@@ -23,6 +24,8 @@ interface DraftSection {
   depth: number;
   storageRows: StorageRow[];
   rowSizes: RowSize[];
+  rowConfigs?: RowConfig[];
+  zoneId?: string | null;
   sortOrder: number;
   isNew: boolean;
 }
@@ -32,16 +35,21 @@ interface EditModeContextValue {
   setEditMode: (on: boolean) => void;
   selectedSectionId: string | null;
   selectSection: (id: string | null) => void;
-  // Draft state: working copies of cabinets during edit mode
+  // Draft state: working copies of cabinets & current wall presentation/zones during edit mode
   draftSections: DraftSection[];
-  initDrafts: (cabinets: Cabinet[]) => void;
+  draftLayoutMode: WallLayoutMode;
+  setDraftLayoutMode: (mode: WallLayoutMode) => void;
+  draftZones: WallZone[];
+  setDraftZones: React.Dispatch<React.SetStateAction<WallZone[]>>;
+  initDrafts: (cabinets: Cabinet[], wall?: Wall | null) => void;
   updateDraft: (id: string, updates: Partial<DraftSection>) => void;
   addDraft: (section: DraftSection) => void;
   removeDraft: (id: string) => void;
   reorderDraft: (fromId: string, toIndex: number) => void;
+  moveDraft: (id: string, delta: -1 | 1) => void;
   // Build final SectionChanges from drafts vs original cabinets
   buildChanges: (originalCabinets: Cabinet[], wallId: string) => SectionChanges;
-  hasPendingChanges: (originalCabinets: Cabinet[]) => boolean;
+  hasPendingChanges: (originalCabinets: Cabinet[], originalWall?: Wall | null) => boolean;
   deletedIds: string[];
 }
 
@@ -65,13 +73,15 @@ export function EditModeProvider({ children }: { children: ReactNode }) {
     null
   );
   const [draftSections, setDraftSections] = useState<DraftSection[]>([]);
+  const [draftLayoutMode, setDraftLayoutMode] = useState<WallLayoutMode>("grid");
+  const [draftZones, setDraftZones] = useState<WallZone[]>([]);
   const [deletedIds, setDeletedIds] = useState<string[]>([]);
 
   const selectSection = useCallback((id: string | null) => {
     setSelectedSectionId((prev) => (prev === id ? null : id));
   }, []);
 
-  const initDrafts = useCallback((cabinets: Cabinet[]) => {
+  const initDrafts = useCallback((cabinets: Cabinet[], wall?: Wall | null) => {
     setDraftSections(
       cabinets
         .slice()
@@ -84,10 +94,14 @@ export function EditModeProvider({ children }: { children: ReactNode }) {
           depth: c.depth,
           storageRows: c.storageRows,
           rowSizes: c.rowSizes ?? [],
+          rowConfigs: c.rowConfigs ?? [],
+          zoneId: c.zoneId ?? null,
           sortOrder: c.sortOrder,
           isNew: false,
         }))
     );
+    setDraftLayoutMode(wall?.layoutMode === "vertical" ? "vertical" : "grid");
+    setDraftZones(normalizeWallZones(wall?.zones));
     setDeletedIds([]);
     setSelectedSectionId(null);
   }, []);
@@ -124,8 +138,22 @@ export function EditModeProvider({ children }: { children: ReactNode }) {
       const fromIdx = arr.findIndex((s) => s.id === fromId);
       if (fromIdx === -1) return prev;
       const [item] = arr.splice(fromIdx, 1);
-      arr.splice(toIndex, 0, item);
+      const bounded = Math.max(0, Math.min(arr.length, toIndex));
+      arr.splice(bounded, 0, item);
       // Update sortOrder based on new positions
+      return arr.map((s, i) => ({ ...s, sortOrder: i }));
+    });
+  }, []);
+
+  const moveDraft = useCallback((id: string, delta: -1 | 1) => {
+    setDraftSections((prev) => {
+      const idx = prev.findIndex((s) => s.id === id);
+      if (idx === -1) return prev;
+      const nextIdx = idx + delta;
+      if (nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const arr = [...prev];
+      const [item] = arr.splice(idx, 1);
+      arr.splice(nextIdx, 0, item);
       return arr.map((s, i) => ({ ...s, sortOrder: i }));
     });
   }, []);
@@ -144,6 +172,8 @@ export function EditModeProvider({ children }: { children: ReactNode }) {
           depth: draft.depth,
           storageRows: draft.storageRows,
           rowSizes: draft.rowSizes,
+          rowConfigs: draft.rowConfigs ?? [],
+          zoneId: draft.zoneId ?? null,
           sortOrder: draft.sortOrder,
         };
         if (draft.isNew) {
@@ -168,6 +198,8 @@ export function EditModeProvider({ children }: { children: ReactNode }) {
             depth: orig.depth,
             storageRows: orig.storageRows,
             rowSizes: orig.rowSizes ?? [],
+            rowConfigs: orig.rowConfigs ?? [],
+            zoneId: orig.zoneId ?? null,
             sortOrder: orig.sortOrder,
           },
           isNew: false,
@@ -191,13 +223,23 @@ export function EditModeProvider({ children }: { children: ReactNode }) {
   );
 
   const hasPendingChanges = useCallback(
-    (originalCabinets: Cabinet[]): boolean => {
+    (originalCabinets: Cabinet[], originalWall?: Wall | null): boolean => {
+      if (originalWall) {
+        const origMode = originalWall.layoutMode === "vertical" ? "vertical" : "grid";
+        if (draftLayoutMode !== origMode) return true;
+        if (
+          JSON.stringify(normalizeWallZones(draftZones)) !==
+          JSON.stringify(normalizeWallZones(originalWall.zones))
+        ) {
+          return true;
+        }
+      }
       return sectionsHaveChanges(
         toEntries(originalCabinets, draftSections),
         deletedIds
       );
     },
-    [draftSections, deletedIds, toEntries]
+    [draftSections, draftLayoutMode, draftZones, deletedIds, toEntries]
   );
 
   return (
@@ -208,11 +250,16 @@ export function EditModeProvider({ children }: { children: ReactNode }) {
         selectedSectionId,
         selectSection,
         draftSections,
+        draftLayoutMode,
+        setDraftLayoutMode,
+        draftZones,
+        setDraftZones,
         initDrafts,
         updateDraft,
         addDraft,
         removeDraft,
         reorderDraft,
+        moveDraft,
         buildChanges,
         hasPendingChanges,
         deletedIds,

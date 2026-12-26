@@ -37,6 +37,8 @@ import {
 } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { WINE_TYPES_FOR_PICKER, WINE_TYPE_LABELS, WINE_TYPE_COLORS } from "@/types/constants";
+import { describeWineLocation } from "@/lib/cellar/layout";
+import { useWineData } from "@/contexts/wine-data-context";
 import type { Wine, Cabinet } from "@/types/wine";
 import { TagSelector } from "@/components/wine/tag-selector";
 import { ImageCapture } from "./image-capture";
@@ -547,6 +549,22 @@ export function UnfiledPicker({
   onBack,
   onClose,
 }: UnfiledPickerProps) {
+  const { walls } = useWineData();
+  const orderedCabinets = cabinets.slice().sort((a, b) => a.sortOrder - b.sortOrder);
+  const pendingLabel = pendingSlot
+    ? describeWineLocation(
+        {
+          cabinetId: pendingSlot.cabinetId,
+          row: pendingSlot.row,
+          col: pendingSlot.col,
+          depth: 0,
+          orientation: null,
+        },
+        orderedCabinets,
+        walls
+      ).shortText
+    : null;
+
   return (
     <>
       <DialogHeader>
@@ -555,23 +573,25 @@ export function UnfiledPicker({
           Place Unfiled Wine
         </DialogTitle>
         <DialogDescription>
-          Choose a wine and a section to place it in.
+          {pendingLabel
+            ? `Choose a wine to place at ${pendingLabel}.`
+            : "Choose a wine and a section to place it in."}
         </DialogDescription>
       </DialogHeader>
       <BackButton onBack={onBack} />
 
       <div className="space-y-4 py-2">
-        {cabinets.length > 1 && (
+        {orderedCabinets.length > 1 && !pendingSlot && (
           <div className="grid gap-2">
             <Label>Place into section</Label>
             <Select value={unfiledCabinetId} onValueChange={(v) => v && setUnfiledCabinetId(v)}>
               <SelectTrigger>
                 <SelectValue placeholder="Select section...">
-                  {cabinets.find((c) => c.id === unfiledCabinetId)?.name || "Select..."}
+                  {orderedCabinets.find((c) => c.id === unfiledCabinetId)?.name || "Select..."}
                 </SelectValue>
               </SelectTrigger>
               <SelectContent>
-                {cabinets.map((cab) => (
+                {orderedCabinets.map((cab) => (
                   <SelectItem key={cab.id} value={cab.id}>{cab.name}</SelectItem>
                 ))}
               </SelectContent>
@@ -1150,7 +1170,10 @@ export function WineForm({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="__unfiled__">Unfiled (place later)</SelectItem>
-                {cabinets.map((cab) => (<SelectItem key={cab.id} value={cab.id}>{cab.name}</SelectItem>))}
+                {cabinets
+                  .slice()
+                  .sort((a, b) => a.sortOrder - b.sortOrder)
+                  .map((cab) => (<SelectItem key={cab.id} value={cab.id}>{cab.name}</SelectItem>))}
               </SelectContent>
             </Select>
           </div>

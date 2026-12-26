@@ -21,6 +21,7 @@ import {
   sameWineWhere,
   sharedFieldPatch,
   propagateSharedFields,
+  slotBoundsError,
 } from "@/server/wine-shared";
 import { wineHistoryData } from "@/server/wine-history-store";
 
@@ -58,6 +59,7 @@ export interface AddWineInput {
   col?: number | null;
   depth?: number;
   zone?: string;
+  orientation?: "base" | "neck" | null;
   disposition?: string;
   drinkWindow?: string;
   tags?: string[];
@@ -89,20 +91,13 @@ export interface DuplicateWineCheck {
  * Coordinates are 0-indexed; `null`/`undefined` means "not being set" → skip.
  */
 function assertSlotInBounds(
-  cabinet: { rows: number; cols: number; depth: number },
+  cabinet: { rows: number; cols: number; depth: number; rowConfigs?: unknown },
   row?: number | null,
   col?: number | null,
   depth?: number | null
 ) {
-  if (row != null && (row < 0 || row >= cabinet.rows)) {
-    throw new Error(`Row ${row} is outside this section (0–${cabinet.rows - 1})`);
-  }
-  if (col != null && (col < 0 || col >= cabinet.cols)) {
-    throw new Error(`Column ${col} is outside this section (0–${cabinet.cols - 1})`);
-  }
-  if (depth != null && (depth < 0 || depth >= cabinet.depth)) {
-    throw new Error(`Depth ${depth} is outside this section (0–${cabinet.depth - 1})`);
-  }
+  const err = slotBoundsError(cabinet, row, col, depth);
+  if (err) throw new Error(err);
 }
 
 export async function addWine(input: AddWineInput): Promise<Wine | DuplicateWineCheck> {
@@ -224,6 +219,10 @@ function wineCreateData(
     col: input.col ?? null,
     depth: input.depth ?? 0,
     zone: input.zone ?? "",
+    orientation:
+      input.orientation === "base" || input.orientation === "neck"
+        ? input.orientation
+        : null,
     disposition: input.disposition ?? "",
     drinkWindow: input.drinkWindow ?? "",
     tags: Array.isArray(input.tags) ? input.tags.filter((t) => typeof t === "string") : [],
@@ -379,7 +378,7 @@ export async function updateWine(
   // (avg ~63 KB) out of Postgres on every edit, move, and place.
   const existing = await prisma.wine.findFirst({
     where: { id: wineId, userId: uid },
-    select: { id: true, cabinetId: true, name: true, winery: true, vintage: true },
+    select: { id: true, cabinetId: true, row: true, col: true, depth: true, name: true, winery: true, vintage: true },
   });
   if (!existing) {
     throw new Error("Unauthorized");
@@ -413,7 +412,10 @@ export async function updateWine(
     // never render in the grid (row=100 in an 8×8 cabinet). row/col/depth are
     // 0-indexed; depth 0 = front.
     if (cabinet) {
-      assertSlotInBounds(cabinet, data.row, data.col, data.depth);
+      const mergedRow = data.row !== undefined ? data.row : existing.row;
+      const mergedCol = data.col !== undefined ? data.col : existing.col;
+      const mergedDepth = data.depth !== undefined ? data.depth : existing.depth;
+      assertSlotInBounds(cabinet, mergedRow, mergedCol, mergedDepth);
     }
   }
 
@@ -445,6 +447,12 @@ export async function updateWine(
     ...(data.col !== undefined && { col: data.col }),
     ...(data.depth !== undefined && { depth: data.depth }),
     ...(data.zone !== undefined && { zone: data.zone }),
+    ...(data.orientation !== undefined && {
+      orientation:
+        data.orientation === "base" || data.orientation === "neck"
+          ? data.orientation
+          : null,
+    }),
     ...(data.disposition !== undefined && { disposition: data.disposition }),
     ...(data.drinkWindow !== undefined && { drinkWindow: data.drinkWindow }),
     // tastingNotes: stored as Json in Prisma, but we now use plain strings
@@ -1050,6 +1058,11 @@ function mapPrismaWine(wine: PrismaWineRow): Wine {
     col: wine.col,
     depth: wine.depth,
     zone: wine.zone,
+    orientation:
+      ((wine as PrismaWine & { orientation?: string | null }).orientation === "base" ||
+      (wine as PrismaWine & { orientation?: string | null }).orientation === "neck"
+        ? ((wine as PrismaWine & { orientation?: string | null }).orientation as "base" | "neck")
+        : null),
     tastingNotes: flattenTastingNotes(wine.tastingNotes),
     disposition: wine.disposition,
     drinkWindow: wine.drinkWindow,

@@ -54,6 +54,14 @@ import { useAiToggle } from "@/hooks/use-ai-toggle";
 import { UpgradePrompt } from "@/components/tier/upgrade-prompt";
 import { submitCdRating } from "@/lib/data";
 import { getEffectiveDisposition } from "@/lib/drink-window";
+import {
+  buildWallShelfMap,
+  describeWineLocation,
+  formatShelfHeading,
+  getRowCols,
+  orientationPhrase,
+} from "@/lib/cellar/layout";
+import type { BottleOrientation } from "@/types/wine";
 import { useWineData } from "@/contexts/wine-data-context";
 import { getWineStorageInfo } from "@/lib/cellar-utils";
 import { buildWineInput, buildWineUpdates } from "./bulk-enrich-utils";
@@ -212,6 +220,7 @@ export function WineDetailDialog({
           <InlineEditForm
             wine={wine}
             cabinets={cabinets}
+            walls={walls}
             allTags={allTags}
             onSave={async (data) => {
               await onSave?.(wine.id, data);
@@ -539,31 +548,61 @@ function DetailView({
               </p>
             )}
             {(() => {
-              const cab = wine.cabinetId ? cabinets.find((c) => c.id === wine.cabinetId) : null;
-              const wall = cab ? walls.find((w) => w.id === cab.wallId) : null;
-              if (!cab) return null;
-              const posLabel = wine.row !== null && wine.col !== null
-                ? `Row ${wine.row + 1}, Col ${wine.col + 1}`
-                : null;
+              const loc = describeWineLocation(wine, cabinets, walls);
+              if (!loc.placed) return null;
               return (
-                <button
-                  type="button"
-                  className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors"
-                  onClick={onShowInCellar}
-                  title="Find in cellar"
-                >
-                  <LayoutGrid className="h-3 w-3 shrink-0" />
-                  <span className="truncate">
-                    {wall ? `${wall.name} › ` : ""}{cab.name}
-                    {posLabel ? ` › ${posLabel}` : ""}
-                  </span>
-                  {onShowInCellar && (
-                    <span className="ml-1 inline-flex items-center gap-0.5 rounded-full bg-primary/10 text-primary text-[10px] font-medium px-1.5 py-0.5 shrink-0">
-                      <MapPin className="h-2.5 w-2.5" />
-                      Find
+                <div className="space-y-1">
+                  <button
+                    type="button"
+                    className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors text-left"
+                    onClick={onShowInCellar}
+                    title="Find in cellar"
+                  >
+                    <LayoutGrid className="h-3 w-3 shrink-0" />
+                    <span className="break-words">
+                      {loc.wallName ? `${loc.wallName} › ` : ""}
+                      {loc.shortText}
+                      {loc.orientationText ? ` · ${loc.orientationText}` : ""}
                     </span>
+                    {onShowInCellar && (
+                      <span className="ml-1 inline-flex items-center gap-0.5 rounded-full bg-primary/10 text-primary text-[10px] font-medium px-1.5 py-0.5 shrink-0">
+                        <MapPin className="h-2.5 w-2.5" />
+                        Find
+                      </span>
+                    )}
+                  </button>
+                  {loc.orientation && onUpdate && (
+                    <div className="flex items-center gap-1.5 pl-4 text-[11px] text-muted-foreground">
+                      <span>Door end:</span>
+                      {(["base", "neck"] as const).map((dir) => {
+                        const active = loc.orientation === dir;
+                        return (
+                          <button
+                            key={dir}
+                            type="button"
+                            className={`px-1.5 py-0.5 rounded border text-[10px] font-medium transition-colors ${
+                              active
+                                ? "bg-primary text-primary-foreground border-primary"
+                                : "border-border hover:bg-muted text-muted-foreground"
+                            }`}
+                            onClick={() => onUpdate({ orientation: dir })}
+                          >
+                            {dir === "neck" ? "Neck out" : "Base out"}
+                          </button>
+                        );
+                      })}
+                      {wine.orientation && (
+                        <button
+                          type="button"
+                          className="text-[10px] underline hover:text-foreground"
+                          onClick={() => onUpdate({ orientation: null })}
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
                   )}
-                </button>
+                </div>
               );
             })()}
           </>
@@ -807,12 +846,14 @@ function DetailView({
 function InlineEditForm({
   wine,
   cabinets,
+  walls,
   allTags,
   onSave,
   onCancel,
 }: {
   wine: Wine;
   cabinets: Cabinet[];
+  walls: Wall[];
   allTags: string[];
   onSave: (data: Partial<Wine>) => Promise<void>;
   onCancel: () => void;
@@ -837,6 +878,9 @@ function InlineEditForm({
   const [retailPrice, setRetailPrice] = useState(wine.retailPrice?.toString() ?? "");
   const [alcohol, setAlcohol] = useState(wine.alcohol);
   const [cabinetId, setCabinetId] = useState(wine.cabinetId ?? "");
+  const [row, setRow] = useState<string>(wine.row != null ? String(wine.row) : "");
+  const [col, setCol] = useState<string>(wine.col != null ? String(wine.col) : "");
+  const [orientation, setOrientation] = useState<string>(wine.orientation ?? "");
   const [notes, setNotes] = useState(wine.notes);
   const [description, setDescription] = useState(wine.description);
   const [disposition, setDisposition] = useState(wine.disposition);
@@ -868,6 +912,12 @@ function InlineEditForm({
         retailPrice: retailPrice ? parseFloat(retailPrice) : null,
         alcohol: alcohol.trim(),
         cabinetId: cabinetId || null,
+        row: cabinetId && row !== "" ? parseInt(row, 10) : null,
+        col: cabinetId && col !== "" ? parseInt(col, 10) : null,
+        orientation:
+          orientation === "base" || orientation === "neck"
+            ? (orientation as BottleOrientation)
+            : null,
         notes: notes.trim(),
         description: description.trim(),
         disposition,
@@ -1087,23 +1137,126 @@ function InlineEditForm({
           </div>
           <div className="grid gap-2">
             <Label>Section</Label>
-            <Select value={cabinetId} onValueChange={(v) => setCabinetId(v ?? "")}>
+            <Select
+              value={cabinetId}
+              onValueChange={(v) => {
+                const nextCab = v ?? "";
+                setCabinetId(nextCab);
+                if (nextCab !== cabinetId) {
+                  setRow("");
+                  setCol("");
+                  setOrientation("");
+                }
+              }}
+            >
               <SelectTrigger>
                 <SelectValue placeholder="Select...">
-                  {cabinets.find((c) => c.id === cabinetId)?.name || "Unassigned"}
+                  {(() => {
+                    const c = cabinets.find((x) => x.id === cabinetId);
+                    if (!c) return "Unassigned";
+                    const w = walls.find((x) => x.id === c.wallId);
+                    const z = w?.zones?.find((x) => x.id === c.zoneId);
+                    return z ? `${z.name} · ${c.name}` : c.name;
+                  })()}
                 </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="">Unassigned</SelectItem>
-                {cabinets.map((cab) => (
-                  <SelectItem key={cab.id} value={cab.id}>
-                    {cab.name}
-                  </SelectItem>
-                ))}
+                {cabinets
+                  .slice()
+                  .sort((a, b) => a.sortOrder - b.sortOrder)
+                  .map((cab) => {
+                    const w = walls.find((x) => x.id === cab.wallId);
+                    const z = w?.zones?.find((x) => x.id === cab.zoneId);
+                    return (
+                      <SelectItem key={cab.id} value={cab.id}>
+                        {z ? `${z.name} · ${cab.name}` : cab.name}
+                      </SelectItem>
+                    );
+                  })}
               </SelectContent>
             </Select>
           </div>
         </div>
+
+        {/* Shelf + Position + Orientation when assigned to a section */}
+        {(() => {
+          const selectedCab = cabinets.find((c) => c.id === cabinetId);
+          if (!selectedCab) return null;
+          const selectedWall = walls.find((w) => w.id === selectedCab.wallId);
+          const shelfMap = buildWallShelfMap(
+            cabinets.filter((c) => c.wallId === selectedCab.wallId),
+            selectedWall
+          );
+          const parsedRow = row !== "" ? parseInt(row, 10) : null;
+          const selectedShelf =
+            parsedRow != null ? shelfMap.get(`${selectedCab.id}:${parsedRow}`) : undefined;
+          const rowCols =
+            parsedRow != null && !selectedShelf?.isBulk
+              ? getRowCols(selectedCab, parsedRow)
+              : 0;
+          return (
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <div className="grid gap-2">
+                <Label>Shelf</Label>
+                <select
+                  aria-label="Shelf"
+                  value={row}
+                  onChange={(e) => {
+                    setRow(e.target.value);
+                    setCol("");
+                    setOrientation("");
+                  }}
+                  className="h-9 rounded-md border border-input bg-background px-2 text-sm"
+                >
+                  <option value="">Unplaced</option>
+                  {Array.from({ length: selectedCab.rows }, (_, r) => {
+                    const desc = shelfMap.get(`${selectedCab.id}:${r}`);
+                    const label = desc ? formatShelfHeading(desc) : `Row ${r + 1}`;
+                    return (
+                      <option key={r} value={String(r)}>
+                        {label}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+              {rowCols > 0 && (
+                <div className="grid gap-2">
+                  <Label>Position</Label>
+                  <select
+                    aria-label="Position"
+                    value={col}
+                    onChange={(e) => setCol(e.target.value)}
+                    className="h-9 rounded-md border border-input bg-background px-2 text-sm"
+                  >
+                    <option value="">Select…</option>
+                    {Array.from({ length: rowCols }, (_, c) => (
+                      <option key={c} value={String(c)}>
+                        Position {c + 1}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              {selectedShelf?.interleaved && (
+                <div className="grid gap-2">
+                  <Label>Orientation</Label>
+                  <select
+                    aria-label="Orientation"
+                    value={orientation}
+                    onChange={(e) => setOrientation(e.target.value)}
+                    className="h-9 rounded-md border border-input bg-background px-2 text-sm"
+                  >
+                    <option value="">Shelf pattern</option>
+                    <option value="base">{orientationPhrase("base")}</option>
+                    <option value="neck">{orientationPhrase("neck")}</option>
+                  </select>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Disposition + Drink Window */}
         <div className="grid grid-cols-2 gap-3">

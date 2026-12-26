@@ -3,7 +3,8 @@
 import React from "react";
 import { Plus } from "lucide-react";
 import { WINE_TYPE_COLORS } from "@/types/constants";
-import { isLightWineType, type Wine } from "@/types/wine";
+import { isLightWineType, type Wine, type BottleOrientation } from "@/types/wine";
+import { orientationPhrase } from "@/lib/cellar/layout";
 import { cn } from "@/lib/utils";
 import { getEffectiveDisposition } from "@/lib/drink-window";
 import {
@@ -99,6 +100,8 @@ function EmptySlot({
   isDropTarget,
   highlighted,
   editable,
+  expectedOrientation,
+  slotAriaLabel,
   onClick,
   emptyDropRef,
   rowIndex,
@@ -110,24 +113,35 @@ function EmptySlot({
   /** Sort-assistant "put a bottle here" glow on an otherwise-empty slot. */
   highlighted?: boolean;
   editable?: boolean;
+  expectedOrientation?: BottleOrientation | null;
+  slotAriaLabel?: string;
   onClick?: () => void;
   emptyDropRef: React.RefObject<HTMLDivElement | null>;
   rowIndex?: number;
   colIndex?: number;
 }) {
+  const isNeckExpected = expectedOrientation === "neck";
+  const isBaseExpected = expectedOrientation === "base";
+
   const emptySlot = (
     <div
       role="button"
       tabIndex={0}
+      aria-label={slotAriaLabel}
+      data-expected-orientation={expectedOrientation ?? undefined}
       className={cn(
         size,
-        "rounded-full border border-dashed transition-all cursor-pointer flex items-center justify-center group/slot relative",
+        "shrink-0 rounded-full border border-dashed transition-all cursor-pointer flex items-center justify-center group/slot relative",
         highlighted ? "z-20 scale-[1.2] animate-pulse" : "z-[1]",
         highlighted
           ? "border-solid border-[#facc15] bg-[#facc15]/15 ring-2 ring-[#facc15]/60"
           : isDropTarget
             ? "border-emerald-400/70 bg-emerald-500/25 ring-2 ring-emerald-400/40 scale-110"
-            : "border-white/8 bg-white/[0.02] hover:bg-white/8 hover:border-white/25",
+            : isNeckExpected
+              ? "border-white/20 bg-white/[0.02] hover:bg-white/8 hover:border-white/35"
+              : isBaseExpected
+                ? "border-white/25 bg-white/[0.04] hover:bg-white/10 hover:border-white/40"
+                : "border-white/8 bg-white/[0.02] hover:bg-white/8 hover:border-white/25",
         compact
           ? "before:content-[''] before:absolute before:rounded-full before:-inset-2"
           : "before:content-[''] before:absolute before:rounded-full before:-inset-0.5"
@@ -142,18 +156,40 @@ function EmptySlot({
         if (e.key === "Enter" || e.key === " ") onClick?.();
       }}
     >
-      {/* Subtle circle by default, "+" appears on hover */}
-      <span
-        className={cn(
-          "rounded-full transition-all pointer-events-none",
-          highlighted
-            ? "bg-[#facc15]/70"
-            : isDropTarget
-              ? "bg-emerald-400/40"
-              : "bg-white/10 group-hover/slot:bg-transparent",
-          compact ? "h-3 w-3" : "h-4 w-4"
-        )}
-      />
+      {/* Interleaved empty cue: wide dashed base circle + "B" vs centered narrow neck ring + "N" */}
+      {isNeckExpected ? (
+        <span
+          aria-hidden="true"
+          className={cn(
+            "rounded-full border border-dashed border-white/45 flex items-center justify-center text-[8px] font-semibold text-white/55 pointer-events-none group-hover/slot:opacity-0 transition-opacity",
+            compact ? "h-4 w-4" : "h-5 w-5"
+          )}
+        >
+          N
+        </span>
+      ) : isBaseExpected ? (
+        <span
+          aria-hidden="true"
+          className={cn(
+            "rounded-full border border-white/30 bg-white/[0.04] flex items-center justify-center text-[8px] font-semibold text-white/55 pointer-events-none group-hover/slot:opacity-0 transition-opacity",
+            compact ? "h-5 w-5" : "h-7 w-7"
+          )}
+        >
+          B
+        </span>
+      ) : (
+        <span
+          className={cn(
+            "rounded-full transition-all pointer-events-none",
+            highlighted
+              ? "bg-[#facc15]/70"
+              : isDropTarget
+                ? "bg-emerald-400/40"
+                : "bg-white/10 group-hover/slot:bg-transparent",
+            compact ? "h-3 w-3" : "h-4 w-4"
+          )}
+        />
+      )}
       <Plus
         className={cn(
           "absolute transition-all pointer-events-none",
@@ -201,6 +237,9 @@ function FilledSlotContent({
   compact,
   editable,
   highlighted,
+  effectiveOrientation,
+  isOrientationOverride,
+  slotAriaLabel,
   isDragging,
   dragHandleProps,
   longPressHandlers,
@@ -214,6 +253,9 @@ function FilledSlotContent({
   compact?: boolean;
   editable?: boolean;
   highlighted?: boolean;
+  effectiveOrientation?: BottleOrientation | null;
+  isOrientationOverride?: boolean;
+  slotAriaLabel?: string;
   isDragging: boolean;
   dragHandleProps: ReturnType<typeof useTouchDrag>["dragHandleProps"];
   longPressHandlers: ReturnType<typeof useLongPress>;
@@ -227,14 +269,18 @@ function FilledSlotContent({
   const dispositionBg = DISPOSITION_COLORS[effectiveDisposition] || "transparent";
   const showDisposition = !!dispositionLabel;
   const showDepth = depth >= 2 && allWines.length > 1;
+  const isNeckOut = effectiveOrientation === "neck";
+  const isBaseOut = effectiveOrientation === "base";
 
   return (
     <div
       role="button"
       tabIndex={0}
+      aria-label={slotAriaLabel}
+      data-orientation={effectiveOrientation ?? undefined}
       className={cn(
         size,
-        "rounded-full cursor-pointer flex items-center justify-center text-[10px] font-bold transition-all select-none relative z-[1]",
+        "shrink-0 rounded-full cursor-pointer flex items-center justify-center text-[10px] font-bold transition-all select-none relative z-[1]",
         !editable && "hover:scale-[1.15] hover:z-10",
         isDragging && "opacity-30 scale-90",
         highlighted && "scale-[1.2] z-20 animate-pulse",
@@ -243,9 +289,9 @@ function FilledSlotContent({
           : "before:content-[''] before:absolute before:rounded-full before:-inset-0.5"
       )}
       style={{
-        backgroundColor: bgColor,
+        backgroundColor: isNeckOut ? "rgba(18, 12, 10, 0.72)" : bgColor,
         borderWidth: 2,
-        borderStyle: "solid",
+        borderStyle: isNeckOut ? "dashed" : "solid",
         borderColor: highlighted ? "#facc15" : borderColor,
         color: isLightWineType(wine.type) ? "#333" : "#fff",
         boxShadow: highlighted
@@ -263,6 +309,48 @@ function FilledSlotContent({
         if (e.key === "Enter" || e.key === " ") onClick?.();
       }}
     >
+      {/* Interleaved geometry: neck-out renders a smaller centered capsule disc
+          inside a dark recessed ring; base-out renders a full bottle bottom
+          with a subtle inner punt ring — legible without color or hover. */}
+      {isNeckOut && (
+        <span
+          aria-hidden="true"
+          className="rounded-full flex items-center justify-center z-[1] pointer-events-none"
+          style={{
+            width: "56%",
+            height: "56%",
+            backgroundColor: bgColor,
+            border: `2px solid ${borderColor}`,
+            boxShadow: "0 0 0 1px rgba(255,255,255,0.45)",
+          }}
+        />
+      )}
+      {isBaseOut && !showDisposition && (
+        <span
+          aria-hidden="true"
+          className="rounded-full pointer-events-none"
+          style={{
+            width: "52%",
+            height: "52%",
+            border: "1.5px solid rgba(255,255,255,0.35)",
+            boxShadow: "inset 0 1px 3px rgba(0,0,0,0.45)",
+          }}
+        />
+      )}
+      {effectiveOrientation && (
+        <span
+          aria-hidden="true"
+          className={cn(
+            "absolute -bottom-0.5 -right-0.5 h-3.5 min-w-3.5 px-0.5 rounded-full flex items-center justify-center text-[7px] font-bold z-[4] pointer-events-none border",
+            isNeckOut
+              ? "bg-zinc-900 text-amber-200 border-amber-300/70"
+              : "bg-zinc-900 text-zinc-100 border-white/60",
+            isOrientationOverride && "ring-1 ring-amber-400"
+          )}
+        >
+          {isNeckOut ? "N" : "B"}
+        </span>
+      )}
       {showDisposition && <DispositionBadge label={dispositionLabel} bgColor={dispositionBg} />}
       {showDepth && <DepthBadge count={allWines.length} />}
       {depth >= 2 && <DepthDots depth={depth} allWines={allWines} />}
@@ -274,7 +362,17 @@ function FilledSlotContent({
 // WineSlotTooltip — wraps content with tooltip when appropriate
 // ============================================================
 
-function WineSlotTooltip({ wine, allWines, children }: { wine: Wine; allWines: Wine[]; children: React.ReactElement }) {
+function WineSlotTooltip({
+  wine,
+  allWines,
+  effectiveOrientation,
+  children,
+}: {
+  wine: Wine;
+  allWines: Wine[];
+  effectiveOrientation?: BottleOrientation | null;
+  children: React.ReactElement;
+}) {
   return (
     <Tooltip>
       <TooltipTrigger render={children} />
@@ -285,6 +383,11 @@ function WineSlotTooltip({ wine, allWines, children }: { wine: Wine; allWines: W
             {wine.winery}
             {wine.vintage ? ` \u00B7 ${wine.vintage}` : ""}
           </p>
+          {effectiveOrientation && (
+            <p className="text-xs text-muted-foreground capitalize">
+              {orientationPhrase(effectiveOrientation)}
+            </p>
+          )}
           {wine.userRating !== null && (
             <p className="text-xs">
               {"\u2605".repeat(Math.floor(wine.userRating))}
@@ -322,6 +425,10 @@ export function WineSlot({
   colIndex,
   highlighted,
   slotHighlighted,
+  expectedOrientation,
+  effectiveOrientation,
+  isOrientationOverride,
+  slotAriaLabel,
 }: WineSlotProps) {
   const size = compact ? "h-7 w-7" : "h-10 w-10";
 
@@ -363,6 +470,8 @@ export function WineSlot({
         isDropTarget={isDropTarget}
         highlighted={slotHighlighted}
         editable={editable}
+        expectedOrientation={expectedOrientation}
+        slotAriaLabel={slotAriaLabel}
         onClick={onClick}
         emptyDropRef={emptyDropRef as React.RefObject<HTMLDivElement | null>}
         rowIndex={rowIndex}
@@ -380,6 +489,9 @@ export function WineSlot({
       compact={compact}
       editable={editable}
       highlighted={highlighted}
+      effectiveOrientation={effectiveOrientation}
+      isOrientationOverride={isOrientationOverride}
+      slotAriaLabel={slotAriaLabel}
       isDragging={isDragging}
       dragHandleProps={dragHandleProps}
       longPressHandlers={longPressHandlers}
@@ -391,7 +503,11 @@ export function WineSlot({
   if (suppressTooltip || isTouch) return cellContent;
 
   return (
-    <WineSlotTooltip wine={wine} allWines={allWines}>
+    <WineSlotTooltip
+      wine={wine}
+      allWines={allWines}
+      effectiveOrientation={effectiveOrientation}
+    >
       {cellContent}
     </WineSlotTooltip>
   );

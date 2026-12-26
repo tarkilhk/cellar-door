@@ -12,6 +12,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { describeWineLocation } from "@/lib/cellar/layout";
 import type { Wine, Cabinet, Wall } from "@/types/wine";
 import type { HighlightSlot } from "@/components/cellar/cabinet-grid-types";
 import {
@@ -230,9 +231,16 @@ export function SortAssistant({
   const slotLabel = useCallback(
     (pos: SlotPos | "table"): string => {
       if (pos === "table") return "the table";
-      return `${cabName.get(pos.cabinetId) ?? "rack"} · Row ${pos.row + 1}, Col ${pos.col + 1}`;
+      const loc = describeWineLocation(
+        { cabinetId: pos.cabinetId, row: pos.row, col: pos.col, depth: 0, orientation: null },
+        cabinets,
+        walls
+      );
+      return loc.placed
+        ? loc.shortText
+        : `${cabName.get(pos.cabinetId) ?? "rack"} · Row ${pos.row + 1}, Col ${pos.col + 1}`;
     },
-    [cabName]
+    [cabName, cabinets, walls]
   );
 
   // ── Per-step highlight: glow the bottle + its destination, focus the wall ──

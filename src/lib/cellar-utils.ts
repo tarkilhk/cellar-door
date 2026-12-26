@@ -1,16 +1,9 @@
-import type { Wine, Wall, Cabinet, StorageRow } from "@/types/wine";
+import type { Wine, Wall, Cabinet, StorageRow, RowConfig } from "@/types/wine";
+import { calcCabinetCapacity, getRowCols, getRowDepth } from "@/lib/cellar/layout";
 
 /** Calculate total cellar capacity across all cabinets */
 export function calcTotalCapacity(cabinets: Cabinet[]): number {
-  return cabinets.reduce((sum, c) => {
-    const storageRowSet = new Set(
-      c.storageRows.filter((sr) => sr.row >= 0 && sr.row < c.rows).map((sr) => sr.row)
-    );
-    const slotRows = c.rows - storageRowSet.size;
-    const slotCapacity = slotRows * c.cols * (c.depth || 1);
-    const bulkCapacity = c.storageRows.reduce((s, sr) => s + sr.capacity, 0);
-    return sum + slotCapacity + bulkCapacity;
-  }, 0);
+  return cabinets.reduce((sum, c) => sum + calcCabinetCapacity(c), 0);
 }
 
 /** Calculate cellar stats from wines and cabinets */
@@ -67,33 +60,25 @@ export function getWineStorageInfo(
 
 /** Build edit-mode draft capacity info */
 export function calcDraftCapacity(
-  draft: { rows: number; cols: number; depth: number; storageRows: StorageRow[] }
+  draft: { rows: number; cols: number; depth: number; storageRows: StorageRow[]; rowConfigs?: RowConfig[] }
 ) {
-  const storageRowMap = new Map<number, StorageRow>();
-  for (const sr of draft.storageRows) storageRowMap.set(sr.row, sr);
-  const gridSlots = Array.from({ length: draft.rows }, (_, r) =>
-    storageRowMap.has(r) ? 0 : draft.cols * (draft.depth || 1)
-  ).reduce((a, b) => a + b, 0);
-  const storageCapacity = draft.storageRows.reduce(
-    (sum, sr) => sum + sr.capacity,
-    0
-  );
-  return gridSlots + storageCapacity;
+  return calcCabinetCapacity(draft);
 }
 
 /** Count out-of-bounds wines in a draft section */
 export function countOutOfBounds(
-  draft: { id: string; rows: number; cols: number; storageRows: StorageRow[]; isNew?: boolean },
+  draft: { id: string; rows: number; cols: number; depth?: number; storageRows: StorageRow[]; rowConfigs?: RowConfig[]; isNew?: boolean },
   wines: Wine[]
 ): number {
   if (draft.isNew) return 0;
   const cabinetWines = wines.filter((w) => w.cabinetId === draft.id);
   const storageRowIndicesSet = new Set(draft.storageRows.map((sr) => sr.row));
-  return cabinetWines.filter(
-    (w) =>
-      w.row !== null &&
-      w.col !== null &&
-      !storageRowIndicesSet.has(w.row!) &&
-      (w.row! >= draft.rows || w.col! >= draft.cols)
-  ).length;
+  return cabinetWines.filter((w) => {
+    if (w.row === null || w.col === null) return false;
+    if (w.row >= draft.rows) return true;
+    if (storageRowIndicesSet.has(w.row)) return false;
+    const rowCols = getRowCols({ cols: draft.cols, rowConfigs: draft.rowConfigs }, w.row);
+    const rowDepth = getRowDepth({ depth: draft.depth ?? 1, rowConfigs: draft.rowConfigs }, w.row);
+    return w.col >= rowCols || (w.depth ?? 0) >= rowDepth;
+  }).length;
 }

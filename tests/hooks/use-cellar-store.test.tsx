@@ -201,7 +201,7 @@ describe("useCellar choreography", () => {
 
     expect(h.editWine).toHaveBeenCalledWith(
       "place-me",
-      { cabinetId: "cab-1", row: 1, col: 2 },
+      { cabinetId: "cab-1", row: 1, col: 2, orientation: null },
       "u1"
     );
     expect(vi.mocked(fetchWines).mock.calls.length).toBe(fetchCallsBefore);

@@ -1,4 +1,5 @@
-import type { Wine, StorageRow } from "@/types/wine";
+import type { Wine, StorageRow, BottleOrientation } from "@/types/wine";
+import type { ShelfDescriptor } from "@/lib/cellar/layout";
 import type { ReactNode } from "react";
 
 export interface CabinetGridProps {
@@ -28,6 +29,8 @@ export interface CabinetGridProps {
   onWineDrop?: (wineId: string, targetRow: number, targetCol: number) => void;
   /** Called when a bulk storage zone is clicked (to open side view) */
   onBulkZoneClick?: (rowIndex: number, storageRow: StorageRow, wines: Wine[]) => void;
+  /** Precomputed shelf descriptors for the wall (zone-aware shelf numbers, labels, layers, interleaving). */
+  shelfMap?: Map<string, ShelfDescriptor>;
   /** Wine ID to highlight with a pulsing ring (e.g. from search deep-link).
    *  Callers scope this to THIS cabinet — ViewModeGrid passes null everywhere
    *  else so the memoized grid skips cabinets the flash doesn't touch. */
@@ -60,6 +63,14 @@ export interface WineSlotProps {
   highlighted?: boolean;
   /** Glow this slot even when empty (sort-assistant destination). */
   slotHighlighted?: boolean;
+  /** Expected orientation on an interleaved shelf ("base" | "neck" | null). */
+  expectedOrientation?: BottleOrientation | null;
+  /** Effective orientation of the occupied bottle (including any per-bottle override). */
+  effectiveOrientation?: BottleOrientation | null;
+  /** True when the bottle is intentionally flipped opposite the shelf's pattern. */
+  isOrientationOverride?: boolean;
+  /** Accessible slot description (e.g. shelf + position + orientation). */
+  slotAriaLabel?: string;
 }
 
 export interface GridRowProps {
@@ -83,12 +94,17 @@ export interface GridRowProps {
   highlightedCol: number | null;
   /** Column of the gold empty-slot glow in THIS row, or null. */
   slotHighlightCol: number | null;
+  /** Shelf metadata (number, label, layer, interleaving) for this row. */
+  shelf?: ShelfDescriptor;
+  /** Whether to show a compact shelf header strip above this row. */
+  showShelfHeader?: boolean;
 }
 
 export interface EditableRowProps {
   cabinetId?: string;
   rowIndex: number;
   currentType: "slots" | "bulk";
+  shelfHeading?: string;
   onDrop?: (rowIndex: number, type: "slots" | "bulk") => void;
   onCaseDrop?: (rowIndex: number, caseSize: number) => void;
   onClick?: (rowIndex: number, anchorRect: DOMRect) => void;

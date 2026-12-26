@@ -37,7 +37,15 @@ import {
   generateTempId,
 } from "@/components/cellar/edit-mode-context";
 import { hapticImpact } from "@/lib/capacitor";
-import type { Wine, Wall, Cabinet, WineType, StorageRow, BottleSize, NewWineInput } from "@/types/wine";
+import type { Wine, Wall, Cabinet, WineType, StorageRow, RowConfig, BottleSize, BottleOrientation, NewWineInput } from "@/types/wine";
+import {
+  getEffectiveOrientation,
+  getExpectedOrientation,
+  getRowCols,
+  getRowDepth,
+  normalizeWallZones,
+  orientationPhrase,
+} from "@/lib/cellar/layout";
 import type { HighlightSlot } from "@/components/cellar/cabinet-grid-types";
 import type { SectionTemplate } from "@/components/cellar/storage-type-picker";
 import type { SectionChanges } from "@/components/cellar/section-settings-dialog";
@@ -527,7 +535,7 @@ export function useCellar() {
       // action plus a full-list transfer and re-render to place one bottle.
       const updated = await editWineAndSync(
         wineId,
-        { cabinetId, row: row ?? null, col: col ?? null },
+        { cabinetId, row: row ?? null, col: col ?? null, orientation: null },
         { userId, setWines }
       );
       // Flash where the unfiled bottle just landed.
@@ -638,12 +646,24 @@ export function useCellar() {
     [userId, selectedWallId, setWines, setCabinets, setWalls, setSelectedWallId]
   );
 
-  const handleWineMove = useCallback(
+  // Orientation confirmation when moving a bottle onto an interleaved slot
+  // whose expected direction opposes the bottle's recorded direction (Issue #3).
+  const [pendingOrientationMove, setPendingOrientationMove] = useState<{
+    wine: Wine;
+    targetCabinetId: string;
+    targetRow: number;
+    targetCol: number;
+    currentOrientation: BottleOrientation;
+    expectedOrientation: BottleOrientation;
+  } | null>(null);
+
+  const commitWineMove = useCallback(
     async (
       wineId: string,
       targetCabinetId: string,
       targetRow: number,
-      targetCol: number
+      targetCol: number,
+      orientation?: BottleOrientation | null
     ) => {
       if (targetCabinetId.startsWith("__new_")) return;
       await editWineAndSync(
@@ -653,20 +673,74 @@ export function useCellar() {
           row: targetRow,
           col: targetCol,
           depth: 0,
+          ...(orientation !== undefined ? { orientation } : {}),
         },
         { userId, setWines }
       );
-      // Flash the destination slot so the move is easy to follow.
       setHighlightWithTimer(wineId);
     },
     [userId, setWines, setHighlightWithTimer]
+  );
+
+  const handleWineMove = useCallback(
+    async (
+      wineId: string,
+      targetCabinetId: string,
+      targetRow: number,
+      targetCol: number
+    ) => {
+      if (targetCabinetId.startsWith("__new_")) return;
+      const wine = wines.find((w) => w.id === wineId);
+      const targetCabinet = cabinets.find((c) => c.id === targetCabinetId);
+      const sourceCabinet = wine?.cabinetId
+        ? cabinets.find((c) => c.id === wine.cabinetId)
+        : undefined;
+      const expected = targetCabinet
+        ? getExpectedOrientation(targetCabinet, targetRow, targetCol)
+        : null;
+      const current = wine
+        ? getEffectiveOrientation(wine, sourceCabinet).orientation
+        : null;
+
+      if (wine && expected && current && current !== expected) {
+        setPendingOrientationMove({
+          wine,
+          targetCabinetId,
+          targetRow,
+          targetCol,
+          currentOrientation: current,
+          expectedOrientation: expected,
+        });
+        return;
+      }
+
+      // Reset stale orientation override when moving to a non-interleaved row or matching pattern
+      await commitWineMove(wineId, targetCabinetId, targetRow, targetCol, null);
+    },
+    [wines, cabinets, commitWineMove]
+  );
+
+  const confirmOrientationMove = useCallback(
+    async (chosenOrientation: BottleOrientation | null) => {
+      if (!pendingOrientationMove) return;
+      const move = pendingOrientationMove;
+      setPendingOrientationMove(null);
+      await commitWineMove(
+        move.wine.id,
+        move.targetCabinetId,
+        move.targetRow,
+        move.targetCol,
+        chosenOrientation
+      );
+    },
+    [pendingOrientationMove, commitWineMove]
   );
 
   const handleUnfileWine = useCallback(
     async (wineId: string) => {
       await editWineAndSync(
         wineId,
-        { cabinetId: null, row: null, col: null },
+        { cabinetId: null, row: null, col: null, orientation: null },
         { userId, setWines }
       );
     },
@@ -752,12 +826,21 @@ export function useCellar() {
     selectedSectionId,
     selectSection,
     draftSections,
+    draftLayoutMode,
+    setDraftLayoutMode,
+    draftZones,
+    setDraftZones,
     initDrafts,
     updateDraft,
     addDraft,
     reorderDraft,
     buildChanges,
   } = useEditMode();
+
+  const selectedWall = useMemo(
+    () => walls.find((w) => w.id === selectedWallId) ?? null,
+    [walls, selectedWallId]
+  );
 
   const [saving, setSaving] = useState(false);
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
@@ -777,18 +860,25 @@ export function useCellar() {
   const handleEnterEditMode = useCallback(
     async (sectionId?: string) => {
       if (moveMode) setMoveMode(false);
-      const freshCabinets = await fetchCabinets(userId);
+      const [freshCabinets, freshWalls] = await Promise.all([
+        fetchCabinets(userId),
+        fetchWalls(userId),
+      ]);
       setCabinets(freshCabinets);
-      const freshWall = selectedWallId
+      setWalls(freshWalls);
+      const currentWall = selectedWallId
+        ? freshWalls.find((w) => w.id === selectedWallId) ?? null
+        : freshWalls[0] ?? null;
+      const freshWallCabs = selectedWallId
         ? freshCabinets.filter((c) => c.wallId === selectedWallId)
         : freshCabinets;
-      initDrafts(freshWall);
+      initDrafts(freshWallCabs, currentWall);
       setEditMode(true);
       if (sectionId) {
         selectSection(sectionId);
       }
     },
-    [userId, moveMode, selectedWallId, setCabinets, initDrafts, setEditMode, selectSection]
+    [userId, moveMode, selectedWallId, setCabinets, setWalls, initDrafts, setEditMode, selectSection]
   );
 
   const handleSaveEditMode = useCallback(async () => {
@@ -796,8 +886,25 @@ export function useCellar() {
     setSaving(true);
     setActiveRowPopover(null);
     try {
+      const normalizedZones = normalizeWallZones(draftZones);
+      const origWall = walls.find((w) => w.id === selectedWallId);
+      const origMode = origWall?.layoutMode === "vertical" ? "vertical" : "grid";
+      const wallChanged =
+        origWall != null &&
+        (draftLayoutMode !== origMode ||
+          JSON.stringify(normalizedZones) !==
+            JSON.stringify(normalizeWallZones(origWall.zones)));
+
+      if (wallChanged) {
+        await editWall(
+          selectedWallId,
+          { layoutMode: draftLayoutMode, zones: normalizedZones },
+          userId
+        );
+      }
+
       const changes = buildChanges(wallCabinets, selectedWallId);
-      // Unfile wines that fall outside shrunk rack dimensions
+      // Unfile wines that fall outside shrunk rack dimensions (including per-row overrides)
       for (const draft of draftSections) {
         const storageRowIndices = new Set(
           draft.storageRows.map((sr) => sr.row)
@@ -806,8 +913,10 @@ export function useCellar() {
           if (w.cabinetId !== draft.id) return false;
           if (w.row === null || w.col === null) return false;
           if (storageRowIndices.has(w.row)) return false;
-          if (w.row >= draft.rows || w.col >= draft.cols) return true;
-          return false;
+          if (w.row >= draft.rows) return true;
+          const rowCols = getRowCols({ cols: draft.cols, rowConfigs: draft.rowConfigs }, w.row);
+          const rowDepth = getRowDepth({ depth: draft.depth, rowConfigs: draft.rowConfigs }, w.row);
+          return w.col >= rowCols || (w.depth ?? 0) >= rowDepth;
         });
         for (const w of outOfBounds) {
           await editWine(
@@ -818,18 +927,26 @@ export function useCellar() {
         }
       }
       await handleSectionChanges(changes);
+      if (wallChanged) {
+        const freshWalls = await fetchWalls(userId);
+        setWalls(freshWalls);
+      }
     } finally {
       setSaving(false);
       setEditMode(false);
     }
   }, [
     selectedWallId,
+    walls,
+    draftLayoutMode,
+    draftZones,
     wallCabinets,
     draftSections,
     wines,
     userId,
     buildChanges,
     handleSectionChanges,
+    setWalls,
     setEditMode,
   ]);
 
@@ -856,6 +973,8 @@ export function useCellar() {
         depth: template.depth,
         storageRows: template.storageRows,
         rowSizes: [],
+        rowConfigs: [],
+        zoneId: null,
         sortOrder: index,
         isNew: true,
       });
@@ -877,6 +996,8 @@ export function useCellar() {
         depth: template.depth,
         storageRows: template.storageRows,
         rowSizes: [],
+        rowConfigs: [],
+        zoneId: null,
         sortOrder: index,
         isNew: true,
       });
@@ -1027,6 +1148,43 @@ export function useCellar() {
     [activeRowPopover, draftSections, updateDraft]
   );
 
+  // Update a slotted row's shelf label, layer, per-row cols/depth, or interleaving.
+  const handleRowConfigUpdate = useCallback(
+    (updates: Partial<RowConfig>) => {
+      if (!activeRowPopover) return;
+      const draft = draftSections.find(
+        (s) => s.id === activeRowPopover.sectionId
+      );
+      if (!draft) return;
+      const currentConfigs = draft.rowConfigs ?? [];
+      const existing = currentConfigs.find(
+        (rc) => rc.row === activeRowPopover.rowIndex
+      );
+      const merged: RowConfig = {
+        row: activeRowPopover.rowIndex,
+        ...existing,
+        ...updates,
+      };
+      // Keep raw input while typing label/layer so spaces aren't eaten mid-edit;
+      // server + normalizeRowConfigs trim whitespace-only labels on save.
+      const others = currentConfigs.filter(
+        (rc) => rc.row !== activeRowPopover.rowIndex
+      );
+      const hasAnyValue =
+        (merged.label !== undefined && merged.label !== "") ||
+        (merged.layer !== undefined && merged.layer !== "") ||
+        merged.stackedWithPrev === true ||
+        merged.cols !== undefined ||
+        merged.depth !== undefined ||
+        merged.interleaved === true;
+      const nextConfigs = hasAnyValue
+        ? [...others, merged].sort((a, b) => a.row - b.row)
+        : others;
+      updateDraft(activeRowPopover.sectionId, { rowConfigs: nextConfigs });
+    },
+    [activeRowPopover, draftSections, updateDraft]
+  );
+
   return {
     // Collection state and derived data
     data: {
@@ -1040,6 +1198,7 @@ export function useCellar() {
       userId,
 
       selectedWallId,
+      selectedWall,
       setSelectedWallId,
       selectedType,
       setSelectedType,
@@ -1112,6 +1271,11 @@ export function useCellar() {
       setBulkConfigOpen,
       bulkConfigInsertIndex,
       setBulkConfigInsertIndex,
+
+      pendingOrientationMove,
+      setPendingOrientationMove,
+      confirmOrientationMove,
+      orientationPhrase,
     },
 
     // Wine and wall mutations
@@ -1140,6 +1304,10 @@ export function useCellar() {
       selectedSectionId,
       selectSection,
       draftSections,
+      draftLayoutMode,
+      setDraftLayoutMode,
+      draftZones,
+      setDraftZones,
       updateDraft,
       saving,
       showDiscardConfirm,
@@ -1165,6 +1333,7 @@ export function useCellar() {
       handleRowTypeChange,
       handleRowStorageUpdate,
       handleRowSizeChange,
+      handleRowConfigUpdate,
     },
   };
 }

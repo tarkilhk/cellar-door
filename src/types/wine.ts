@@ -80,6 +80,8 @@ export interface Wine {
   col: number | null;
   depth: number;
   zone: string;
+  /** Optional bottle orientation override on interleaved shelves ("base" | "neck"). */
+  orientation?: BottleOrientation | null;
   tastingNotes: string | null; // Free-text tasting notes (user-entered)
   disposition: string; // "D" = Drink, "H" = Hold, "P" = Past Peak
   drinkWindow: string; // e.g. "2025-2030"
@@ -150,6 +152,43 @@ export interface RowSize {
   maxSize: BottleSize;
 }
 
+/** Bottle end facing the open door on an interleaved shelf. */
+export type BottleOrientation = "base" | "neck";
+
+/** Per-row configuration for slotted shelves (labels, layers, uneven widths/depths, interleaving). */
+export interface RowConfig {
+  row: number;
+  /** Optional free-text shelf name (e.g. "Bordeaux", "Rhône / Italy", "Base"). */
+  label?: string;
+  /** Optional layer label when one physical shelf holds two stacked rows (e.g. "Top", "Bottom"). */
+  layer?: string;
+  /** When true, this row shares the physical shelf number of the row immediately above it. */
+  stackedWithPrev?: boolean;
+  /** Optional per-row slot count override (defaults to cabinet.cols). */
+  cols?: number;
+  /** Optional per-row depth override (defaults to cabinet.depth). */
+  depth?: number;
+  /** When true, bottles alternate base/neck facing the door across this row. */
+  interleaved?: boolean;
+  /** Which end faces the door at position 1 (col 0) when interleaved. Defaults to "base". */
+  leftOrientation?: BottleOrientation;
+}
+
+/** Wall presentation mode: "grid" (side-by-side wrapping) or "vertical" (single top-to-bottom stack). */
+export type WallLayoutMode = "grid" | "vertical";
+
+/** Temperature zone grouping within a single Wall (e.g. Upper 12 °C / Lower 18 °C). */
+export interface WallZone {
+  id: string;
+  name: string;
+  /** Manually entered target temperature — never a live appliance reading or command. */
+  targetTemp?: number | null;
+  tempUnit?: "C" | "F";
+  sortOrder: number;
+}
+
+export type ApiKeyScope = "read" | "inventory:write" | "layout:write";
+
 export interface HaConfig {
   haUrl: string;
   tempEntityId: string;
@@ -163,6 +202,9 @@ export interface Wall {
   name: string;
   location: string;
   sortOrder: number;
+  layoutMode?: WallLayoutMode;
+  zones?: WallZone[];
+  revision?: number;
   haConfig?: HaConfig | null;
 }
 
@@ -170,6 +212,7 @@ export interface Cabinet {
   id: string;
   userId: string;
   wallId: string;
+  zoneId?: string | null;
   name: string;
   rows: number;
   cols: number;
@@ -179,7 +222,10 @@ export interface Cabinet {
    *  accept "standard" and below. Optional so mock/legacy construction
    *  sites don't all need it. */
   rowSizes?: RowSize[];
+  /** Per-row metadata: shelf label, stacked layer, per-row cols/depth, interleaving. */
+  rowConfigs?: RowConfig[];
   sortOrder: number;
+  revision?: number;
 }
 
 export interface CellarStats {

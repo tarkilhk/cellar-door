@@ -16,7 +16,7 @@ export async function OPTIONS() {
  * Collection statistics for the authenticated user.
  */
 export async function GET(request: NextRequest) {
-  const authResult = await authenticateApiKey(request);
+  const authResult = await authenticateApiKey(request, { requiredScope: "read" });
   if (!authResult.ok) return authResult.response;
   const user = authResult.user;
 

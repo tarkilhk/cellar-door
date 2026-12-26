@@ -8,14 +8,15 @@ import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 
 
 import { useSearch } from "./search-provider";
-import { fetchWines, fetchCabinets } from "@/lib/data";
+import { fetchWines, fetchCabinets, fetchWalls } from "@/lib/data";
 import { WINE_TYPE_COLORS } from "@/types/constants";
 import { useAuth } from "@/components/auth-provider";
-import type { Wine, WineType } from "@/types/wine";
+import { describeWineLocation } from "@/lib/cellar/layout";
+import type { Wine, WineType, Cabinet, Wall } from "@/types/wine";
 
 interface SearchResult {
   wine: Wine;
-  cabinetName: string | null;
+  locationLabel: string;
 }
 
 export function SearchCommandPalette() {
@@ -26,26 +27,26 @@ export function SearchCommandPalette() {
 
   const [query, setQuery] = useState("");
   const [wines, setWines] = useState<Wine[]>([]);
-  const [cabinetMap, setCabinetMap] = useState<Map<string, string>>(new Map());
+  const [cabinets, setCabinets] = useState<Cabinet[]>([]);
+  const [walls, setWalls] = useState<Wall[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
 
   const resultsListId = "search-results-list";
 
-  // Lazy-load wines + cabinets on first open. A failed load must not leave
-  // the palette stuck on "Loading wines…" — clearing loadFailed re-runs this
-  // effect, which is the retry.
+  // Lazy-load wines + cabinets + walls on first open.
   useEffect(() => {
     if (open && !loaded && !loadFailed) {
-      Promise.all([fetchWines(userId), fetchCabinets(userId)])
-        .then(([wineData, cabinetData]) => {
+      Promise.all([
+        fetchWines(userId),
+        fetchCabinets(userId),
+        fetchWalls(userId).catch(() => [] as Wall[]),
+      ])
+        .then(([wineData, cabinetData, wallData]) => {
           setWines(wineData);
-          const map = new Map<string, string>();
-          for (const c of cabinetData) {
-            map.set(c.id, c.name);
-          }
-          setCabinetMap(map);
+          setCabinets(cabinetData);
+          setWalls(wallData);
           setLoaded(true);
         })
         .catch(() => setLoadFailed(true));
@@ -78,28 +79,36 @@ export function SearchCommandPalette() {
       .split(/\s+/)
       .filter(Boolean);
 
-    const matched = wines.filter((wine) => {
-      const searchable = [
-        wine.name,
-        wine.winery,
-        wine.region,
-        wine.country,
-        wine.grapeVariety,
-        wine.vintage?.toString() ?? "",
-        wine.type,
-        ...(wine.tags || []),
-      ]
-        .join(" ")
-        .toLowerCase();
+    const matched = wines
+      .map((wine) => {
+        const loc = describeWineLocation(wine, cabinets, walls);
+        const searchable = [
+          wine.name,
+          wine.winery,
+          wine.region,
+          wine.country,
+          wine.grapeVariety,
+          wine.vintage?.toString() ?? "",
+          wine.type,
+          loc.wallName ?? "",
+          loc.zoneName ?? "",
+          loc.cabinetName ?? "",
+          loc.shelfLabel ?? "",
+          ...(wine.tags || []),
+        ]
+          .join(" ")
+          .toLowerCase();
+        return { wine, loc, searchable };
+      })
+      .filter(({ searchable }) =>
+        tokens.every((token) => searchable.includes(token))
+      );
 
-      return tokens.every((token) => searchable.includes(token));
-    });
-
-    return matched.slice(0, 20).map((wine) => ({
+    return matched.slice(0, 20).map(({ wine, loc }) => ({
       wine,
-      cabinetName: wine.cabinetId ? cabinetMap.get(wine.cabinetId) ?? null : null,
+      locationLabel: loc.placed ? loc.shortText : "Unfiled",
     }));
-  }, [query, wines, cabinetMap]);
+  }, [query, wines, cabinets, walls]);
 
   // Reset selection when results change
   useEffect(() => {
@@ -215,7 +224,7 @@ export function SearchCommandPalette() {
             )}
 
             {results.map((result, idx) => {
-              const { wine, cabinetName } = result;
+              const { wine, locationLabel } = result;
               const typeColor =
                 WINE_TYPE_COLORS[wine.type as WineType] || "#666";
               const isSelected = idx === activeIndex;
@@ -252,9 +261,9 @@ export function SearchCommandPalette() {
 
                   {/* Location badge */}
                   <div className="shrink-0 flex items-center gap-1 text-[10px] text-muted-foreground">
-                    <MapPin className="h-3 w-3" />
-                    <span className="max-w-20 truncate">
-                      {cabinetName ?? "Unfiled"}
+                    <MapPin className="h-3 w-3 shrink-0" />
+                    <span className="max-w-44 truncate">
+                      {locationLabel}
                     </span>
                   </div>
                 </button>

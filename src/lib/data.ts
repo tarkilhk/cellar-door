@@ -219,7 +219,7 @@ export async function createWall(
   assertNotDemoClient("add walls");
   invalidateReadCache();
   const uid = resolveUserId(userId);
-  if (isDev) return (await loadMockStore()).addWall({ userId: uid, name: data.name ?? "New Wall", location: data.location ?? "", sortOrder: data.sortOrder ?? 0 });
+  if (isDev) return (await loadMockStore()).addWall({ userId: uid, name: data.name ?? "New Wall", location: data.location ?? "", sortOrder: data.sortOrder ?? 0, layoutMode: data.layoutMode ?? "grid", zones: data.zones ?? [] });
   const { addWall } = await import("@/server/actions/walls");
   return addWall({ userId: uid, ...data });
 }
@@ -273,7 +273,7 @@ export async function createCabinet(
   assertNotDemoClient("add sections");
   invalidateReadCache();
   const uid = resolveUserId(userId);
-  if (isDev) return (await loadMockStore()).addCabinet({ userId: uid, wallId: data.wallId, name: data.name ?? "New Section", rows: data.rows ?? 8, cols: data.cols ?? 8, depth: data.depth ?? 1, storageRows: data.storageRows ?? [], sortOrder: data.sortOrder ?? 0 });
+  if (isDev) return (await loadMockStore()).addCabinet({ userId: uid, wallId: data.wallId, zoneId: data.zoneId ?? null, name: data.name ?? "New Section", rows: data.rows ?? 8, cols: data.cols ?? 8, depth: data.depth ?? 1, storageRows: data.storageRows ?? [], rowSizes: data.rowSizes ?? [], rowConfigs: data.rowConfigs ?? [], sortOrder: data.sortOrder ?? 0 });
   const { addCabinet } = await import("@/server/actions/cabinets");
   return addCabinet({ userId: uid, ...data });
 }

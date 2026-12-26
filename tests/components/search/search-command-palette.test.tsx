@@ -54,6 +54,7 @@ const { wines } = vi.hoisted(() => {
 vi.mock("@/lib/data", () => ({
   fetchWines: vi.fn().mockResolvedValue(wines),
   fetchCabinets: vi.fn().mockResolvedValue([]),
+  fetchWalls: vi.fn().mockResolvedValue([]),
 }));
 
 vi.mock("@/components/auth-provider", () => ({

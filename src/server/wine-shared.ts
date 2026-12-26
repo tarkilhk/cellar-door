@@ -67,6 +67,9 @@ export function sharedFieldPatch(source: Record<string, unknown>): Record<string
   return patch;
 }
 
+import { getRowCols, getRowDepth } from "@/lib/cellar/layout";
+import type { RowConfig } from "@/types/wine";
+
 /**
  * Reject a (row, col, depth) placement that falls outside a cabinet's grid.
  * Without this, a write can persist a wine at, say, row=100 in an 8×8
@@ -75,7 +78,7 @@ export function sharedFieldPatch(source: Record<string, unknown>): Record<string
  * rejection message, or null when the placement is valid.
  */
 export function slotBoundsError(
-  cabinet: { rows: number; cols: number; depth: number },
+  cabinet: { rows: number; cols: number; depth: number; rowConfigs?: unknown },
   row?: number | null,
   col?: number | null,
   depth?: number | null
@@ -83,11 +86,14 @@ export function slotBoundsError(
   if (row != null && (row < 0 || row >= cabinet.rows)) {
     return `Row ${row} is outside this section (0–${cabinet.rows - 1})`;
   }
-  if (col != null && (col < 0 || col >= cabinet.cols)) {
-    return `Column ${col} is outside this section (0–${cabinet.cols - 1})`;
+  const rowConfigs = Array.isArray(cabinet.rowConfigs) ? (cabinet.rowConfigs as RowConfig[]) : undefined;
+  const effectiveCols = row != null ? getRowCols({ cols: cabinet.cols, rowConfigs }, row) : cabinet.cols;
+  const effectiveDepth = row != null ? getRowDepth({ depth: cabinet.depth, rowConfigs }, row) : cabinet.depth;
+  if (col != null && (col < 0 || col >= effectiveCols)) {
+    return `Column ${col} is outside this section (0–${effectiveCols - 1})`;
   }
-  if (depth != null && (depth < 0 || depth >= cabinet.depth)) {
-    return `Depth ${depth} is outside this section (0–${cabinet.depth - 1})`;
+  if (depth != null && (depth < 0 || depth >= effectiveDepth)) {
+    return `Depth ${depth} is outside this section (0–${effectiveDepth - 1})`;
   }
   return null;
 }

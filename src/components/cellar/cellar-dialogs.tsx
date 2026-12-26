@@ -7,6 +7,15 @@ import { ConsumeWineDialog } from "@/components/wine/consume-wine-dialog";
 import { DepthSideView } from "@/components/cellar/depth-side-view";
 import { BulkZoneSideView } from "@/components/cellar/bulk-zone-side-view";
 import { BulkConfigDialog } from "@/components/cellar/bulk-config-dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
 import type { CellarStore } from "@/hooks/use-cellar";
 import type { Wine } from "@/types/wine";
 
@@ -92,6 +101,69 @@ export function CellarDialogs({ store }: { store: CellarStore }) {
         onOpenChange={dialogs.setBulkConfigOpen}
         onConfirm={mode.handleBulkConfigConfirm}
       />
+
+      {/* Orientation confirmation when moving onto an interleaved slot with opposite pattern */}
+      <Dialog
+        open={!!dialogs.pendingOrientationMove}
+        onOpenChange={(open) => {
+          if (!open) dialogs.setPendingOrientationMove(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Confirm bottle orientation</DialogTitle>
+            <DialogDescription>
+              {dialogs.pendingOrientationMove && (
+                <>
+                  <strong>{dialogs.pendingOrientationMove.wine.name}</strong> was{" "}
+                  {dialogs.orientationPhrase(
+                    dialogs.pendingOrientationMove.currentOrientation
+                  )}
+                  , but this interleaved position normally has{" "}
+                  {dialogs.orientationPhrase(
+                    dialogs.pendingOrientationMove.expectedOrientation
+                  )}
+                  .
+                </>
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="flex-col sm:flex-row gap-2">
+            <Button
+              variant="outline"
+              onClick={() => dialogs.setPendingOrientationMove(null)}
+            >
+              Cancel
+            </Button>
+            {dialogs.pendingOrientationMove && (
+              <>
+                <Button
+                  variant="outline"
+                  onClick={() =>
+                    dialogs.confirmOrientationMove(
+                      dialogs.pendingOrientationMove!.currentOrientation
+                    )
+                  }
+                >
+                  Keep{" "}
+                  {dialogs.pendingOrientationMove.currentOrientation === "neck"
+                    ? "neck out"
+                    : "base out"}
+                </Button>
+                <Button
+                  onClick={() => dialogs.confirmOrientationMove(null)}
+                >
+                  Use shelf pattern (
+                  {dialogs.pendingOrientationMove.expectedOrientation === "neck"
+                    ? "neck out"
+                    : "base out"}
+                  )
+                </Button>
+              </>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Add Wine Dialog */}
       <AddWineDialog

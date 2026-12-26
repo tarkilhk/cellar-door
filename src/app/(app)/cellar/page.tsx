@@ -308,6 +308,10 @@ function CellarPageInner() {
       {mode.editMode ? (
         <EditModeView
           draftSections={mode.draftSections}
+          draftLayoutMode={mode.draftLayoutMode}
+          draftZones={mode.draftZones}
+          onChangeLayoutMode={mode.setDraftLayoutMode}
+          onChangeZones={mode.setDraftZones}
           displayWines={data.displayWines}
           selectedWallId={data.selectedWallId}
           selectedSectionId={mode.selectedSectionId}
@@ -328,11 +332,13 @@ function CellarPageInner() {
           onRowTypeChange={mode.handleRowTypeChange}
           onRowStorageUpdate={mode.handleRowStorageUpdate}
           onRowSizeChange={mode.handleRowSizeChange}
+          onRowConfigUpdate={mode.handleRowConfigUpdate}
           onCloseRowPopover={() => mode.setActiveRowPopover(null)}
         />
       ) : (
         <ViewModeGrid
           wallCabinets={data.wallCabinets}
+          selectedWall={data.selectedWall}
           walls={data.walls}
           cabinets={data.cabinets}
           displayWines={filteredWines}

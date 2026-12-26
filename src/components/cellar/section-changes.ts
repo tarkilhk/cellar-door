@@ -7,7 +7,7 @@
 // the rowSizes comparison, so its SectionChanges.rowSizes fields could never
 // be emitted. Both now build SectionEntry lists and delegate here.
 
-import type { StorageRow, RowSize } from "@/types/wine";
+import type { StorageRow, RowSize, RowConfig } from "@/types/wine";
 
 export interface SectionChanges {
   created: Array<{
@@ -17,6 +17,8 @@ export interface SectionChanges {
     depth: number;
     storageRows: StorageRow[];
     rowSizes?: RowSize[];
+    rowConfigs?: RowConfig[];
+    zoneId?: string | null;
     wallId: string;
     sortOrder: number;
   }>;
@@ -28,6 +30,8 @@ export interface SectionChanges {
     depth?: number;
     storageRows?: StorageRow[];
     rowSizes?: RowSize[];
+    rowConfigs?: RowConfig[];
+    zoneId?: string | null;
     sortOrder?: number;
   }>;
   deleted: string[];
@@ -41,6 +45,8 @@ export interface SectionSnapshot {
   depth: number;
   storageRows: StorageRow[];
   rowSizes: RowSize[];
+  rowConfigs?: RowConfig[];
+  zoneId?: string | null;
   sortOrder: number;
 }
 
@@ -63,8 +69,10 @@ function snapshotChanged(a: SectionSnapshot, b: SectionSnapshot): boolean {
     a.cols !== b.cols ||
     a.depth !== b.depth ||
     a.sortOrder !== b.sortOrder ||
+    (a.zoneId ?? null) !== (b.zoneId ?? null) ||
     JSON.stringify(a.storageRows) !== JSON.stringify(b.storageRows) ||
-    JSON.stringify(a.rowSizes) !== JSON.stringify(b.rowSizes)
+    JSON.stringify(a.rowSizes) !== JSON.stringify(b.rowSizes) ||
+    JSON.stringify(a.rowConfigs ?? []) !== JSON.stringify(b.rowConfigs ?? [])
   );
 }
 
@@ -111,6 +119,8 @@ export function buildSectionChanges(
           depth: current.depth,
           storageRows: current.storageRows,
           rowSizes: current.rowSizes,
+          ...(current.rowConfigs?.length ? { rowConfigs: current.rowConfigs } : {}),
+          ...(current.zoneId ? { zoneId: current.zoneId } : {}),
           wallId,
           sortOrder: current.sortOrder,
         });
@@ -144,6 +154,13 @@ export function buildSectionChanges(
       }),
       ...(JSON.stringify(current.rowSizes) !==
         JSON.stringify(original.rowSizes) && { rowSizes: current.rowSizes }),
+      ...(JSON.stringify(current.rowConfigs ?? []) !==
+        JSON.stringify(original.rowConfigs ?? []) && {
+        rowConfigs: current.rowConfigs ?? [],
+      }),
+      ...((current.zoneId ?? null) !== (original.zoneId ?? null) && {
+        zoneId: current.zoneId ?? null,
+      }),
     });
   }
 

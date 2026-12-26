@@ -22,7 +22,7 @@ export async function OPTIONS() {
  * Query params: type, disposition, limit (default 100, max 500), offset (default 0)
  */
 export async function GET(request: NextRequest) {
-  const authResult = await authenticateApiKey(request);
+  const authResult = await authenticateApiKey(request, { requiredScope: "read" });
   if (!authResult.ok) return authResult.response;
   const user = authResult.user;
 
@@ -70,7 +70,9 @@ export async function GET(request: NextRequest) {
  * Add a new wine. `name` is required.
  */
 export async function POST(request: NextRequest) {
-  const authResult = await authenticateApiKey(request);
+  const authResult = await authenticateApiKey(request, {
+    requiredScope: "inventory:write",
+  });
   if (!authResult.ok) return authResult.response;
   const user = authResult.user;
 
@@ -123,6 +125,11 @@ export async function POST(request: NextRequest) {
         sparkling: body.sparkling !== undefined
           ? !!body.sparkling
           : isSparklingType((body.type as string) ?? ""),
+        bottleSize:
+          typeof body.bottleSize === "string" &&
+          ["half", "standard", "magnum", "large"].includes(body.bottleSize)
+            ? body.bottleSize
+            : "standard",
         grapeVariety: (body.grapeVariety as string) ?? "",
         userRating: body.userRating != null ? Number(body.userRating) : null,
         imageUrl: (body.imageUrl as string) ?? "",
@@ -138,6 +145,10 @@ export async function POST(request: NextRequest) {
         col: body.col != null ? Number(body.col) : null,
         depth: body.depth != null ? Number(body.depth) : 0,
         zone: (body.zone as string) ?? "",
+        orientation:
+          body.orientation === "base" || body.orientation === "neck"
+            ? body.orientation
+            : null,
         disposition: (body.disposition as string) ?? "",
         drinkWindow: (body.drinkWindow as string) ?? "",
         tags: Array.isArray(body.tags) ? body.tags.filter((t: unknown) => typeof t === "string") : [],

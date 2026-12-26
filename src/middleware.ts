@@ -56,6 +56,8 @@ const PUBLIC_PATH_PREFIXES = [
   "/blog",        // marketing blog: index + every article
   "/restaurants", // B2B landing page — must stay crawlable + shareable
   "/__",          // proxied Firebase auth helper (same-origin auth)
+  "/api/v1",      // REST API — enforces its own Bearer API-key authentication
+  "/api/mcp",     // MCP server — enforces its own Bearer API-key authentication
 ];
 
 export function middleware(request: NextRequest) {

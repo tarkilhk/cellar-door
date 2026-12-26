@@ -131,7 +131,7 @@ export function WallToolbar({
       </div>
 
       {/* Location filter */}
-      {locations.length > 1 && (
+      {locations.length > 1 && !editMode && (
         <div className="flex gap-1.5 flex-wrap mb-1">
           <Badge
             variant={selectedLocation === "all" ? "default" : "outline"}
@@ -156,13 +156,18 @@ export function WallToolbar({
       <div className="flex items-center gap-3 flex-wrap">
         <Tabs
           value={selectedWallId ?? locationWalls[0]?.id}
-          onValueChange={(val: string | number | null) =>
-            onWallSelect(val as string)
-          }
+          onValueChange={(val: string | number | null) => {
+            if (editMode) return;
+            onWallSelect(val as string);
+          }}
         >
           <TabsList variant="line">
             {locationWalls.map((wall) => (
-              <TabsTrigger key={wall.id} value={wall.id}>
+              <TabsTrigger
+                key={wall.id}
+                value={wall.id}
+                disabled={editMode && wall.id !== (selectedWallId ?? locationWalls[0]?.id)}
+              >
                 {wall.name}
               </TabsTrigger>
             ))}

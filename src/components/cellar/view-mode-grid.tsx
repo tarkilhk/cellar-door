@@ -1,20 +1,29 @@
 "use client";
 
 import { memo, useMemo, useCallback } from "react";
-import {
-  Wine as WineIcon,
-  Plus,
-  Pencil,
-} from "lucide-react";
+import { Wine as WineIcon, Plus, Pencil, Thermometer } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { CabinetGrid } from "@/components/cellar/cabinet-grid";
 import { AddWineDialog } from "@/components/wine/add-wine-dialog";
-import { WallSettingsDialog, type WallChanges } from "@/components/cellar/wall-settings-dialog";
+import {
+  WallSettingsDialog,
+  type WallChanges,
+} from "@/components/cellar/wall-settings-dialog";
+import {
+  buildWallShelfMap,
+  calcWallTotals,
+  formatZoneTarget,
+  getWallLayoutMode,
+  type ShelfDescriptor,
+} from "@/lib/cellar/layout";
+import { cn } from "@/lib/utils";
 import type { Wine, Wall, Cabinet, StorageRow } from "@/types/wine";
 
 interface ViewModeGridProps {
   wallCabinets: Cabinet[];
+  selectedWall?: Wall | null;
   walls: Wall[];
   cabinets: Cabinet[];
   displayWines: Wine[];
@@ -55,6 +64,7 @@ interface ViewModeGridProps {
 const CabinetGridWrapper = memo(function CabinetGridWrapper({
   cabinet,
   wines,
+  shelfMap,
   moveMode,
   onWineClick,
   onWineLongPress,
@@ -65,8 +75,9 @@ const CabinetGridWrapper = memo(function CabinetGridWrapper({
   highlightedWineId,
   highlightedSlot,
 }: {
-  cabinet: import("@/types/wine").Cabinet;
-  wines: import("@/types/wine").Wine[];
+  cabinet: Cabinet;
+  wines: Wine[];
+  shelfMap: Map<string, ShelfDescriptor>;
   moveMode: boolean;
   onWineClick: ViewModeGridProps["onWineClick"];
   onWineLongPress: ViewModeGridProps["onWineLongPress"];
@@ -78,7 +89,8 @@ const CabinetGridWrapper = memo(function CabinetGridWrapper({
   highlightedSlot: ViewModeGridProps["highlightedSlot"];
 }) {
   const handleWineDrop = useCallback(
-    (wineId: string, row: number, col: number) => onWineDrop(wineId, cabinet.id, row, col),
+    (wineId: string, row: number, col: number) =>
+      onWineDrop(wineId, cabinet.id, row, col),
     [onWineDrop, cabinet.id]
   );
 
@@ -88,13 +100,16 @@ const CabinetGridWrapper = memo(function CabinetGridWrapper({
   );
 
   const handleDepthSlotClick = useCallback(
-    (row: number, col: number, winesAtPos: import("@/types/wine").Wine[]) =>
-      onDepthSlotClick(cabinet.id, row, col, winesAtPos, cabinet.depth ?? 2, cabinet.name),
-    [onDepthSlotClick, cabinet.id, cabinet.depth, cabinet.name]
+    (row: number, col: number, winesAtPos: Wine[]) => {
+      const desc = shelfMap.get(`${cabinet.id}:${row}`);
+      const rowDepth = desc?.depth ?? cabinet.depth ?? 2;
+      onDepthSlotClick(cabinet.id, row, col, winesAtPos, rowDepth, cabinet.name);
+    },
+    [onDepthSlotClick, cabinet.id, cabinet.depth, cabinet.name, shelfMap]
   );
 
   const handleBulkZoneClick = useCallback(
-    (rowIndex: number, storageRow: import("@/types/wine").StorageRow) =>
+    (rowIndex: number, storageRow: StorageRow) =>
       onBulkZoneClick(cabinet.id, rowIndex, storageRow, cabinet.name),
     [onBulkZoneClick, cabinet.id, cabinet.name]
   );
@@ -104,6 +119,7 @@ const CabinetGridWrapper = memo(function CabinetGridWrapper({
       <CabinetGrid
         cabinet={cabinet}
         wines={wines}
+        shelfMap={shelfMap}
         editable
         moveOnly
         onWineClick={onWineClick}
@@ -118,6 +134,7 @@ const CabinetGridWrapper = memo(function CabinetGridWrapper({
     <CabinetGrid
       cabinet={cabinet}
       wines={wines}
+      shelfMap={shelfMap}
       onWineClick={onWineClick}
       onWineLongPress={onWineLongPress}
       onSlotClick={handleSlotClick}
@@ -129,12 +146,9 @@ const CabinetGridWrapper = memo(function CabinetGridWrapper({
   );
 });
 
-// Memoized: the cellar page re-renders on every search keystroke and highlight
-// flash, and this grid is hundreds of slots deep. With stable handler props and
-// an unchanged wines array (see the page's useDeferredValue filter), skipped
-// renders here are what keep typing and taps responsive on a full wall.
 export const ViewModeGrid = memo(function ViewModeGrid({
   wallCabinets,
+  selectedWall,
   walls,
   cabinets,
   displayWines,
@@ -153,10 +167,8 @@ export const ViewModeGrid = memo(function ViewModeGrid({
   onWallsChanged,
   onAddWine,
 }: ViewModeGridProps) {
-  // Memoize per-cabinet wine lookups to avoid re-filtering on every render,
-  // particularly important during move-mode transitions on mobile.
   const cabinetWineMap = useMemo(() => {
-    const map = new Map<string, import("@/types/wine").Wine[]>();
+    const map = new Map<string, Wine[]>();
     for (const w of displayWines) {
       if (!w.cabinetId) continue;
       const arr = map.get(w.cabinetId) || [];
@@ -166,47 +178,149 @@ export const ViewModeGrid = memo(function ViewModeGrid({
     return map;
   }, [displayWines]);
 
-  // A highlight flash must not re-render every cabinet on the wall. Scope the
-  // pulsing wine to its one cabinet and the gold slot to its one cabinet, so
-  // the memoized wrappers elsewhere see unchanged props and bail out.
   const highlightedCabinetId = useMemo(() => {
     if (!highlightedWineId) return null;
     return displayWines.find((w) => w.id === highlightedWineId)?.cabinetId ?? null;
   }, [highlightedWineId, displayWines]);
 
-  if (wallCabinets.length > 0) {
+  const layoutMode = getWallLayoutMode(selectedWall);
+  const isVertical = layoutMode === "vertical";
+
+  const shelfMap = useMemo(
+    () => buildWallShelfMap(wallCabinets, selectedWall),
+    [wallCabinets, selectedWall]
+  );
+
+  const wallTotals = useMemo(
+    () => calcWallTotals(selectedWall, wallCabinets, displayWines),
+    [selectedWall, wallCabinets, displayWines]
+  );
+
+  const renderCabinet = (cabinet: Cabinet) => {
+    const cabinetWines = cabinetWineMap.get(cabinet.id) || [];
+    const cabinetOwnsHighlight =
+      highlightedWineId != null && highlightedCabinetId === cabinet.id;
     return (
-      <div className="flex flex-wrap gap-6 overflow-hidden">
-        {wallCabinets.map((cabinet) => {
-          const cabinetWines = cabinetWineMap.get(cabinet.id) || [];
-          const cabinetOwnsHighlight =
-            highlightedWineId != null && highlightedCabinetId === cabinet.id;
+      <div
+        key={cabinet.id}
+        id={`cabinet-${cabinet.id}`}
+        className="max-w-full"
+      >
+        <CabinetGridWrapper
+          cabinet={cabinet}
+          wines={cabinetWines}
+          shelfMap={shelfMap}
+          moveMode={moveMode}
+          onWineClick={onWineClick}
+          onWineLongPress={onWineLongPress}
+          onWineDrop={onWineDrop}
+          onSlotClick={onSlotClick}
+          onDepthSlotClick={onDepthSlotClick}
+          onBulkZoneClick={onBulkZoneClick}
+          highlightedWineId={cabinetOwnsHighlight ? highlightedWineId : null}
+          highlightedSlot={
+            highlightedSlot && highlightedSlot.cabinetId === cabinet.id
+              ? highlightedSlot
+              : null
+          }
+        />
+      </div>
+    );
+  };
+
+  if (wallCabinets.length > 0) {
+    const hasZones = wallTotals.zones.length > 0;
+    const containerClass = isVertical
+      ? "flex flex-col items-start gap-5 overflow-x-auto max-w-full"
+      : "flex flex-wrap gap-6 overflow-x-auto max-w-full";
+
+    if (!hasZones) {
+      return (
+        <div className={containerClass} data-layout-mode={layoutMode}>
+          {wallCabinets.map(renderCabinet)}
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-5" data-layout-mode={layoutMode}>
+        {/* Overall fridge/wall totals bar when zones are configured */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-xs">
+          <span className="font-semibold text-foreground">
+            {selectedWall?.name || "Wall"} Total
+          </span>
+          <div className="flex flex-wrap items-center gap-3 text-muted-foreground">
+            {wallTotals.zones.map((zs) => (
+              <span key={zs.zone.id}>
+                <span className="font-medium text-foreground">{zs.zone.name}:</span>{" "}
+                {zs.occupied}/{zs.capacity}
+              </span>
+            ))}
+            <span className="font-semibold text-foreground">
+              Overall: {wallTotals.occupied}/{wallTotals.capacity}
+            </span>
+          </div>
+        </div>
+
+        {/* Grouped zone blocks (each preserves vertical or side-by-side layout) */}
+        {wallTotals.zones.map((zs) => {
+          const targetLabel = formatZoneTarget(zs.zone);
           return (
-            <div
-              key={cabinet.id}
-              id={`cabinet-${cabinet.id}`}
-              className="max-w-full"
+            <section
+              key={zs.zone.id}
+              aria-label={`${zs.zone.name} zone`}
+              className="space-y-2.5 rounded-xl border border-border/60 bg-card/40 p-3"
             >
-              <CabinetGridWrapper
-                cabinet={cabinet}
-                wines={cabinetWines}
-                moveMode={moveMode}
-                onWineClick={onWineClick}
-                onWineLongPress={onWineLongPress}
-                onWineDrop={onWineDrop}
-                onSlotClick={onSlotClick}
-                onDepthSlotClick={onDepthSlotClick}
-                onBulkZoneClick={onBulkZoneClick}
-                highlightedWineId={cabinetOwnsHighlight ? highlightedWineId : null}
-                highlightedSlot={
-                  highlightedSlot && highlightedSlot.cabinetId === cabinet.id
-                    ? highlightedSlot
-                    : null
-                }
-              />
-            </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-semibold">{zs.zone.name}</h2>
+                  {targetLabel && (
+                    <Badge
+                      variant="outline"
+                      className="text-[11px] font-normal gap-1"
+                      title="Manually entered target temperature (not a live appliance reading)"
+                    >
+                      <Thermometer className="h-3 w-3" />
+                      {targetLabel} (manual)
+                    </Badge>
+                  )}
+                </div>
+                <span className="text-xs font-medium text-muted-foreground">
+                  {zs.occupied} / {zs.capacity} ({zs.available} open)
+                </span>
+              </div>
+              {zs.cabinets.length > 0 ? (
+                <div className={cn(containerClass)}>
+                  {zs.cabinets.map(renderCabinet)}
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground italic py-2">
+                  No sections assigned to this zone yet.
+                </p>
+              )}
+            </section>
           );
         })}
+
+        {/* Unassigned sections remain visible and count toward overall wall total only */}
+        {wallTotals.unassigned.cabinets.length > 0 && (
+          <section
+            aria-label="Unassigned sections"
+            className="space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2 px-1">
+              <h2 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                Other Sections
+              </h2>
+              <span className="text-xs text-muted-foreground">
+                {wallTotals.unassigned.occupied} / {wallTotals.unassigned.capacity}
+              </span>
+            </div>
+            <div className={cn(containerClass)}>
+              {wallTotals.unassigned.cabinets.map(renderCabinet)}
+            </div>
+          </section>
+        )}
       </div>
     );
   }
@@ -233,7 +347,6 @@ export const ViewModeGrid = memo(function ViewModeGrid({
     );
   }
 
-  // No walls at all
   return (
     <Card className="border-dashed">
       <CardContent className="flex flex-col items-center justify-center py-16">

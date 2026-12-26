@@ -322,7 +322,7 @@ describe("updateWine", () => {
     await updateWine("u1", "w1", { userRating: 5 });
     expect(wineFindFirst).toHaveBeenCalledWith({
       where: { id: "w1", userId: "u1" },
-      select: { id: true, cabinetId: true, name: true, winery: true, vintage: true },
+      select: { id: true, cabinetId: true, row: true, col: true, depth: true, name: true, winery: true, vintage: true },
     });
   });
 

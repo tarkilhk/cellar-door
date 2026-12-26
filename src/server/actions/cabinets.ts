@@ -2,7 +2,8 @@
 
 import { prisma } from "@/lib/db";
 import { Prisma } from "@/generated/prisma/client";
-import type { Cabinet, StorageRow, RowSize } from "@/types/wine";
+import type { Cabinet, StorageRow, RowSize, RowConfig } from "@/types/wine";
+import { normalizeRowConfigs, normalizeRowSizes, getRowCols, getRowDepth } from "@/lib/cellar/layout";
 import { resolveServerUserId } from "@/server/auth-guard";
 import { assertNotDemo } from "@/lib/demo";
 
@@ -13,12 +14,14 @@ import { assertNotDemo } from "@/lib/demo";
 export interface AddCabinetInput {
   userId: string;
   wallId: string;
+  zoneId?: string | null;
   name?: string;
   rows?: number;
   cols?: number;
   depth?: number;
   storageRows?: StorageRow[];
   rowSizes?: RowSize[];
+  rowConfigs?: RowConfig[];
   sortOrder?: number;
 }
 
@@ -33,16 +36,19 @@ export async function addCabinet(input: AddCabinetInput): Promise<Cabinet> {
     });
     if (!wall) throw new Error("Wall not found or not owned by you");
 
+    const rows = input.rows ?? 8;
     const cabinet = await prisma.cabinet.create({
       data: {
         userId: uid,
         wallId: input.wallId,
+        ...(input.zoneId !== undefined && { zoneId: input.zoneId }),
         name: input.name ?? "New Section",
-        rows: input.rows ?? 8,
+        rows,
         cols: input.cols ?? 8,
         depth: input.depth ?? 1,
         storageRows: (input.storageRows ?? []) as unknown as Prisma.InputJsonValue,
-        rowSizes: (input.rowSizes ?? []) as unknown as Prisma.InputJsonValue,
+        rowSizes: normalizeRowSizes(input.rowSizes, rows) as unknown as Prisma.InputJsonValue,
+        rowConfigs: normalizeRowConfigs(input.rowConfigs, rows) as unknown as Prisma.InputJsonValue,
         sortOrder: input.sortOrder ?? 0,
       },
     });
@@ -95,19 +101,59 @@ export async function updateCabinet(
     const newRows = data.rows ?? existing.rows;
     const newCols = data.cols ?? existing.cols;
     const newDepth = data.depth ?? existing.depth;
+    const existingRowConfigs = normalizeRowConfigs(
+      existing.rowConfigs as unknown as RowConfig[] | undefined,
+      existing.rows
+    );
+    const nextRowConfigs =
+      data.rowConfigs !== undefined
+        ? normalizeRowConfigs(data.rowConfigs, newRows)
+        : normalizeRowConfigs(existingRowConfigs, newRows);
+    const nextRowSizes =
+      data.rowSizes !== undefined
+        ? normalizeRowSizes(data.rowSizes, newRows)
+        : data.rows !== undefined && newRows < existing.rows
+          ? normalizeRowSizes(
+              existing.rowSizes as unknown as RowSize[] | undefined,
+              newRows
+            )
+          : undefined;
+
+    const existingStorageRows = Array.isArray(existing.storageRows)
+      ? (existing.storageRows as unknown as StorageRow[])
+      : [];
+    const nextStorageRows =
+      data.storageRows !== undefined ? data.storageRows : existingStorageRows;
+    const nextBulkRowSet = new Set(nextStorageRows.map((sr) => sr.row));
 
     const cabinet = await prisma.$transaction(async (tx) => {
-      if (newRows < existing.rows || newCols < existing.cols || newDepth < existing.depth) {
-        const orConditions = [];
-        if (newRows < existing.rows) {
-          orConditions.push({ row: { gte: newRows } });
+      const orConditions: Array<Record<string, unknown>> = [];
+      if (newRows < existing.rows) {
+        orConditions.push({ row: { gte: newRows } });
+      }
+      // Check per-row width/depth bounds for each non-bulk row so rows with
+      // custom wider/deeper rowConfigs (and bulk rows) never lose valid bottles
+      // when cabinet-level defaults shrink.
+      const anyRowColsOrDepthChanged =
+        newCols < existing.cols ||
+        newDepth < existing.depth ||
+        data.rowConfigs !== undefined;
+      if (anyRowColsOrDepthChanged) {
+        for (let r = 0; r < newRows; r++) {
+          if (nextBulkRowSet.has(r)) continue;
+          const prevC = getRowCols({ cols: existing.cols, rowConfigs: existingRowConfigs }, r);
+          const nextC = getRowCols({ cols: newCols, rowConfigs: nextRowConfigs }, r);
+          if (nextC < prevC) {
+            orConditions.push({ row: r, col: { gte: nextC } });
+          }
+          const prevD = getRowDepth({ depth: existing.depth, rowConfigs: existingRowConfigs }, r);
+          const nextD = getRowDepth({ depth: newDepth, rowConfigs: nextRowConfigs }, r);
+          if (nextD < prevD) {
+            orConditions.push({ row: r, depth: { gte: nextD } });
+          }
         }
-        if (newCols < existing.cols) {
-          orConditions.push({ col: { gte: newCols } });
-        }
-        if (newDepth < existing.depth) {
-          orConditions.push({ depth: { gte: newDepth } });
-        }
+      }
+      if (orConditions.length > 0) {
         await tx.wine.updateMany({
           where: {
             cabinetId,
@@ -121,12 +167,17 @@ export async function updateCabinet(
         where: { id: cabinetId },
         data: {
           ...(data.name !== undefined && { name: data.name }),
+          ...(data.zoneId !== undefined && { zoneId: data.zoneId }),
           ...(data.rows !== undefined && { rows: data.rows }),
           ...(data.cols !== undefined && { cols: data.cols }),
           ...(data.depth !== undefined && { depth: data.depth }),
           ...(data.storageRows !== undefined && { storageRows: data.storageRows as unknown as Prisma.InputJsonValue }),
-          ...(data.rowSizes !== undefined && { rowSizes: data.rowSizes as unknown as Prisma.InputJsonValue }),
+          ...(nextRowSizes !== undefined && { rowSizes: nextRowSizes as unknown as Prisma.InputJsonValue }),
+          ...((data.rowConfigs !== undefined || (data.rows !== undefined && newRows < existing.rows)) && {
+            rowConfigs: nextRowConfigs as unknown as Prisma.InputJsonValue,
+          }),
           ...(data.sortOrder !== undefined && { sortOrder: data.sortOrder }),
+          revision: { increment: 1 },
         },
       });
     });
@@ -204,19 +255,25 @@ type PrismaCabinet = Awaited<ReturnType<typeof prisma.cabinet.findFirst>> &
   object;
 
 function mapPrismaCabinet(cabinet: PrismaCabinet): Cabinet {
+  const ext = cabinet as PrismaCabinet & {
+    zoneId?: string | null;
+    rowSizes?: unknown;
+    rowConfigs?: unknown;
+    revision?: number;
+  };
   return {
     id: cabinet.id,
     userId: cabinet.userId,
     wallId: cabinet.wallId,
+    zoneId: ext.zoneId ?? null,
     name: cabinet.name,
     rows: cabinet.rows,
     cols: cabinet.cols,
     depth: cabinet.depth,
     storageRows: (cabinet.storageRows as unknown as StorageRow[]) ?? [],
-    rowSizes:
-      ((cabinet as PrismaCabinet & { rowSizes?: unknown }).rowSizes as unknown as
-        | RowSize[]
-        | undefined) ?? [],
+    rowSizes: (ext.rowSizes as unknown as RowSize[] | undefined) ?? [],
+    rowConfigs: normalizeRowConfigs(ext.rowConfigs as unknown as RowConfig[] | undefined, cabinet.rows),
     sortOrder: cabinet.sortOrder,
+    revision: ext.revision ?? 1,
   };
 }

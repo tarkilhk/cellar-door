@@ -3,6 +3,15 @@
 import { useMemo, useRef, useState, useEffect, useCallback, type ReactNode } from "react";
 import type { Wine, Cabinet, StorageRow } from "@/types/wine";
 import type { CabinetGridProps } from "./cabinet-grid-types";
+import {
+  buildWallShelfMap,
+  calcCabinetCapacity,
+  formatShelfHeading,
+  getMaxColsInCabinet,
+  getRowCols,
+  getRowDepth,
+  type ShelfDescriptor,
+} from "@/lib/cellar/layout";
 import { GridRow } from "./grid-row";
 import { EditableRow } from "./editable-row";
 import { BulkStorageZone } from "./bulk-storage-zone";
@@ -27,6 +36,7 @@ export function CabinetGrid({
   onRowClick,
   onWineDrop,
   onBulkZoneClick,
+  shelfMap: externalShelfMap,
   highlightedWineId,
   highlightedSlot,
 }: CabinetGridProps) {
@@ -76,23 +86,42 @@ export function CabinetGrid({
       : null;
 
   const effectiveRows = cabinet.rows;
-  const effectiveCols = cabinet.cols;
+  const maxCols = getMaxColsInCabinet(cabinet);
+
+  // Resolve shelf descriptors (falls back to standalone numbering if caller didn't pass wall shelf map)
+  const shelfMap = useMemo(
+    () => externalShelfMap ?? buildWallShelfMap([cabinet]),
+    [externalShelfMap, cabinet]
+  );
+
+  // Show compact shelf headers in view mode whenever any row in this section
+  // has a label, layer, interleaving, custom width/depth, or zone numbering.
+  const showAnyShelfHeader = useMemo(() => {
+    if (cabinet.zoneId) return true;
+    for (let r = 0; r < effectiveRows; r++) {
+      const desc = shelfMap.get(`${cabinet.id}:${r}`);
+      if (!desc || desc.isBulk) continue;
+      if (
+        desc.label ||
+        desc.layer ||
+        desc.interleaved ||
+        desc.cols !== cabinet.cols ||
+        desc.depth !== (cabinet.depth || 1)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }, [cabinet, effectiveRows, shelfMap]);
 
   // Count wines per section
   const wineCount = wines.filter((w) => w.cabinetId === cabinet.id).length;
 
-  // Calculate total capacity
-  const gridSlots = Array.from({ length: effectiveRows }, (_, r) =>
-    storageRowMap.has(r) ? 0 : effectiveCols * (cabinet.depth || 1)
-  ).reduce((a, b) => a + b, 0);
-  const storageCapacity = cabinet.storageRows.reduce(
-    (sum, sr) => sum + sr.capacity,
-    0
-  );
-  const totalCapacity = gridSlots + storageCapacity;
+  // Calculate total capacity (honors per-row cols/depth overrides + bulk storage rows)
+  const totalCapacity = calcCabinetCapacity(cabinet);
 
-  // Compute container width from grid content
-  const rawGridWidth = effectiveCols * 40 + (effectiveCols - 1) * 2 + 12 + 16;
+  // Compute container width from widest row in section
+  const rawGridWidth = maxCols * 40 + (maxCols - 1) * 2 + 12 + 16;
   const allRowsAreStorage = effectiveRows > 0 && Array.from({ length: effectiveRows }, (_, r) => storageRowMap.has(r)).every(Boolean);
   const gridContentWidth = allRowsAreStorage ? Math.max(rawGridWidth, 320) : rawGridWidth;
 
@@ -103,7 +132,8 @@ export function CabinetGrid({
     cabinet,
     wines,
     wineMap,
-    effectiveCols,
+    shelfMap,
+    showAnyShelfHeader,
     compact,
     editable,
     moveOnly,
@@ -182,7 +212,7 @@ export function CabinetGrid({
 
       {/* Interior */}
       <div
-        className="rounded-lg p-1.5 relative overflow-hidden transition-colors"
+        className="rounded-lg p-1.5 relative min-w-max transition-colors"
         style={{
           background: editable && !moveOnly
             ? "linear-gradient(180deg, #3a1a1a 0%, #2b0d0d 100%)"
@@ -222,7 +252,7 @@ export function CabinetGrid({
     );
   }
 
-  return <div ref={containerRef} className="inline-block">{rackElement}</div>;
+  return <div ref={containerRef} className="inline-block max-w-full">{rackElement}</div>;
 }
 
 // ============================================================
@@ -235,7 +265,8 @@ function buildRowElements({
   cabinet,
   wines,
   wineMap,
-  effectiveCols,
+  shelfMap,
+  showAnyShelfHeader,
   compact,
   editable,
   moveOnly,
@@ -257,7 +288,8 @@ function buildRowElements({
   cabinet: Cabinet;
   wines: Wine[];
   wineMap: Map<string, Wine[]>;
-  effectiveCols: number;
+  shelfMap: Map<string, ShelfDescriptor>;
+  showAnyShelfHeader: boolean;
   compact: boolean;
   editable: boolean;
   moveOnly: boolean;
@@ -275,9 +307,11 @@ function buildRowElements({
   highlightedSlot?: import("./cabinet-grid-types").HighlightSlot | null;
 }): ReactNode[] {
   const rowElements: ReactNode[] = [];
+  const isStructEdit = editable && !moveOnly;
 
   for (let rowIndex = 0; rowIndex < effectiveRows; rowIndex++) {
     const storageRow = storageRowMap.get(rowIndex);
+    const shelfDesc = shelfMap.get(`${cabinet.id}:${rowIndex}`);
     let rowContent: ReactNode;
 
     if (storageRow) {
@@ -312,13 +346,15 @@ function buildRowElements({
         />
       );
     } else {
+      const rowCols = getRowCols(cabinet, rowIndex);
+      const rowDepth = getRowDepth(cabinet, rowIndex);
       rowContent = (
         <GridRow
           key={rowIndex}
           cabinetId={cabinet.id}
           rowIndex={rowIndex}
-          cols={effectiveCols}
-          depth={cabinet.depth}
+          cols={rowCols}
+          depth={rowDepth}
           wineMap={wineMap}
           compact={compact}
           onWineClick={onWineClick}
@@ -339,18 +375,22 @@ function buildRowElements({
               ? highlightedSlot.col
               : null
           }
+          shelf={shelfDesc}
+          showShelfHeader={!isStructEdit && showAnyShelfHeader}
         />
       );
     }
 
-    if (editable && !moveOnly) {
+    if (isStructEdit) {
       const currentType: "slots" | "bulk" = storageRow ? "bulk" : "slots";
+      const heading = shelfDesc ? formatShelfHeading(shelfDesc) : `Row ${rowIndex + 1}`;
       rowElements.push(
         <EditableRow
           key={rowIndex}
           cabinetId={cabinet.id}
           rowIndex={rowIndex}
           currentType={currentType}
+          shelfHeading={heading}
           onDrop={onRowStorageDrop}
           onCaseDrop={onRowCaseDrop}
           onClick={onRowClick}

@@ -4,7 +4,8 @@ import { prisma } from "@/lib/db";
 import { Prisma } from "@/generated/prisma/client";
 import { encrypt } from "@/lib/encryption";
 import { hasFeature } from "@/lib/tier";
-import type { Wall, HaConfig } from "@/types/wine";
+import type { Wall, HaConfig, WallLayoutMode, WallZone } from "@/types/wine";
+import { normalizeWallZones } from "@/lib/cellar/layout";
 import { resolveServerUserId } from "@/server/auth-guard";
 import { getUserTier } from "@/server/tier-check";
 import { assertNotDemo } from "@/lib/demo";
@@ -19,6 +20,8 @@ export interface AddWallInput {
   name?: string;
   location?: string;
   sortOrder?: number;
+  layoutMode?: WallLayoutMode;
+  zones?: WallZone[];
 }
 
 export async function addWall(input: AddWallInput): Promise<Wall> {
@@ -30,6 +33,12 @@ export async function addWall(input: AddWallInput): Promise<Wall> {
       name: input.name ?? "New Wall",
       location: input.location ?? "Home",
       sortOrder: input.sortOrder ?? 0,
+      ...(input.layoutMode !== undefined && {
+        layoutMode: input.layoutMode === "vertical" ? "vertical" : "grid",
+      }),
+      ...(input.zones !== undefined && {
+        zones: normalizeWallZones(input.zones) as unknown as Prisma.InputJsonValue,
+      }),
     },
   });
 
@@ -73,14 +82,45 @@ export async function updateWall(
     throw new Error("Unauthorized");
   }
 
+  const normalizedZones =
+    data.zones !== undefined ? normalizeWallZones(data.zones) : undefined;
+
+  const updateData: Record<string, unknown> = {
+    ...(data.name !== undefined && { name: data.name }),
+    ...(data.location !== undefined && { location: data.location }),
+    ...(data.sortOrder !== undefined && { sortOrder: data.sortOrder }),
+    ...(data.layoutMode !== undefined && {
+      layoutMode: data.layoutMode === "vertical" ? "vertical" : "grid",
+    }),
+    ...(normalizedZones !== undefined && {
+      zones: normalizedZones as unknown as Prisma.InputJsonValue,
+    }),
+  };
+
+  if (data.layoutMode !== undefined || normalizedZones !== undefined) {
+    updateData.revision = { increment: 1 };
+  }
+
   const wall = await prisma.wall.update({
     where: { id: wallId },
-    data: {
-      ...(data.name !== undefined && { name: data.name }),
-      ...(data.location !== undefined && { location: data.location }),
-      ...(data.sortOrder !== undefined && { sortOrder: data.sortOrder }),
-    },
+    data: updateData,
   });
+
+  // If zones were updated and some were removed, clear stale zoneId pointers
+  // on this wall's cabinets without moving or deleting any section/bottles.
+  if (normalizedZones !== undefined) {
+    const validIds = normalizedZones.map((z) => z.id);
+    if (typeof prisma.cabinet.updateMany === "function") {
+      await prisma.cabinet.updateMany({
+        where: {
+          wallId,
+          userId: uid,
+          zoneId: validIds.length > 0 ? { notIn: validIds } : { not: null },
+        },
+        data: { zoneId: null },
+      });
+    }
+  }
 
   return mapPrismaWall(wall);
 }
@@ -133,12 +173,19 @@ function mapPrismaWall(wall: PrismaWall): Wall {
       }
     : null;
 
+  const rawZones = (wall as PrismaWall & { zones?: unknown }).zones;
+  const rawLayoutMode = (wall as PrismaWall & { layoutMode?: string }).layoutMode;
+  const rawRevision = (wall as PrismaWall & { revision?: number }).revision;
+
   return {
     id: wall.id,
     userId: wall.userId,
     name: wall.name,
     location: wall.location,
     sortOrder: wall.sortOrder,
+    layoutMode: rawLayoutMode === "vertical" ? "vertical" : "grid",
+    zones: normalizeWallZones(rawZones as unknown as WallZone[] | undefined),
+    revision: rawRevision ?? 1,
     haConfig,
   };
 }

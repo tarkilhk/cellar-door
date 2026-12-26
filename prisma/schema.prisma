@@ -85,18 +85,38 @@ model TasteProfileCache {
 // ============================================================
 
 model ApiKey {
-  id        String   @id @default(cuid())
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  name      String   @default("Default")
-  keyHash   String   @unique // SHA-256 hash of the actual key
-  prefix    String   // First 8 chars of key for display (e.g. "cd_abc123")
-  lastUsed  DateTime?
-  expiresAt DateTime?
-  createdAt DateTime @default(now())
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name       String    @default("Default")
+  keyHash    String    @unique // SHA-256 hash of the actual key
+  prefix     String    // First 8 chars of key for display (e.g. "cd_abc123")
+  /** Permission scopes: "read", "inventory:write", "layout:write".
+   * Existing rows default to ["read", "inventory:write"] for backwards compatibility;
+   * newly created keys default to read-only ["read"] in the create action. */
+  scopes     String[]  @default(["read", "inventory:write"])
+  /** Explicit opt-in for native MCP access (/api/mcp). */
+  mcpEnabled Boolean   @default(false)
+  lastUsed   DateTime?
+  expiresAt  DateTime?
+  createdAt  DateTime  @default(now())
 
   @@index([userId])
   @@index([keyHash])
+}
+
+model ApiIdempotencyKey {
+  id         String   @id @default(cuid())
+  userId     String
+  key        String
+  method     String
+  path       String
+  statusCode Int
+  response   Json
+  createdAt  DateTime @default(now())
+
+  @@unique([userId, key, method, path])
+  @@index([createdAt])
 }
 
 // ============================================================
@@ -104,15 +124,18 @@ model ApiKey {
 // ============================================================
 
 model Wall {
-  id        String   @id @default(cuid())
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  name      String   @default("Wall 1")
-  location  String   @default("Home") // Storage location grouping (e.g. "Home", "Office", "Storage Unit")
-  sortOrder Int      @default(0)
-  haConfig  Json?    // Home Assistant sensor config: {haUrl, encryptedToken, tempEntityId, humidityEntityId}
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name       String   @default("Wall 1")
+  location   String   @default("Home") // Storage location grouping (e.g. "Home", "Office", "Storage Unit")
+  sortOrder  Int      @default(0)
+  layoutMode String   @default("grid") // "grid" (side-by-side) | "vertical" (stacked top-to-bottom)
+  zones      Json     @default("[]")   // [{id, name, targetTemp?, tempUnit?, sortOrder}]
+  revision   Int      @default(1)
+  haConfig   Json?    // Home Assistant sensor config: {haUrl, encryptedToken, tempEntityId, humidityEntityId}
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
 
   cabinets Cabinet[]
 
@@ -129,13 +152,16 @@ model Cabinet {
   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   wallId      String
   wall        Wall     @relation(fields: [wallId], references: [id], onDelete: Cascade)
+  zoneId      String?  // Optional WallZone.id grouping within the same Wall
   name        String   @default("New Section")
   rows        Int      @default(8)
   cols        Int      @default(8)
   depth       Int      @default(1)
   storageRows Json     @default("[]") // [{row, name, type, capacity, boxes?}]
   rowSizes    Json     @default("[]") // [{row, maxSize}] — rows absent accept "standard" and below
+  rowConfigs  Json     @default("[]") // [{row, label?, layer?, stackedWithPrev?, cols?, depth?, interleaved?, leftOrientation?}]
   sortOrder   Int      @default(0)
+  revision    Int      @default(1)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -190,6 +216,7 @@ model Wine {
   col          Int?
   depth        Int     @default(0) // 0 = front, 1+ = behind
   zone         String  @default("") // storage zone ID
+  orientation  String? // Optional per-bottle override on interleaved shelves: "base" | "neck"
 
   // Tags
   tags         String[] @default([]) // User-defined custom tags

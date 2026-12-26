@@ -23,7 +23,7 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const authResult = await authenticateApiKey(request);
+  const authResult = await authenticateApiKey(request, { requiredScope: "read" });
   if (!authResult.ok) return authResult.response;
   const user = authResult.user;
   const { id } = await params;
@@ -47,7 +47,9 @@ export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const authResult = await authenticateApiKey(request);
+  const authResult = await authenticateApiKey(request, {
+    requiredScope: "inventory:write",
+  });
   if (!authResult.ok) return authResult.response;
   const user = authResult.user;
   const { id } = await params;
@@ -89,12 +91,13 @@ export async function PUT(
     // Same placement-bounds rule as updateWine, so an API write can't park a
     // bottle outside the grid where it never renders.
     if (cabinet) {
-      const boundsError = slotBoundsError(
-        cabinet,
-        body.row != null ? Number(body.row) : null,
-        body.col != null ? Number(body.col) : null,
-        body.depth != null ? Number(body.depth) : null
-      );
+      const mergedRow =
+        body.row !== undefined ? (body.row != null ? Number(body.row) : null) : existing.row;
+      const mergedCol =
+        body.col !== undefined ? (body.col != null ? Number(body.col) : null) : existing.col;
+      const mergedDepth =
+        body.depth !== undefined ? (body.depth != null ? Number(body.depth) : null) : existing.depth;
+      const boundsError = slotBoundsError(cabinet, mergedRow, mergedCol, mergedDepth);
       if (boundsError) return apiError(boundsError, 400);
     }
 
@@ -126,6 +129,10 @@ export async function PUT(
           type: body.type.toLowerCase(),
         }),
         ...(body.sparkling !== undefined && { sparkling: !!body.sparkling }),
+        ...(typeof body.bottleSize === "string" &&
+          ["half", "standard", "magnum", "large"].includes(body.bottleSize) && {
+            bottleSize: body.bottleSize,
+          }),
         ...(body.grapeVariety !== undefined && { grapeVariety: body.grapeVariety as string }),
         ...(body.userRating !== undefined && {
           userRating: body.userRating != null ? Number(body.userRating) : null,
@@ -147,6 +154,12 @@ export async function PUT(
         ...(body.col !== undefined && { col: body.col != null ? Number(body.col) : null }),
         ...(body.depth !== undefined && { depth: Number(body.depth) }),
         ...(body.zone !== undefined && { zone: body.zone as string }),
+        ...(body.orientation !== undefined && {
+          orientation:
+            body.orientation === "base" || body.orientation === "neck"
+              ? body.orientation
+              : null,
+        }),
         ...(body.disposition !== undefined && { disposition: body.disposition as string }),
         ...(body.drinkWindow !== undefined && { drinkWindow: body.drinkWindow as string }),
         ...(body.tags !== undefined && { tags: body.tags as string[] }),
@@ -173,7 +186,9 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const authResult = await authenticateApiKey(request);
+  const authResult = await authenticateApiKey(request, {
+    requiredScope: "inventory:write",
+  });
   if (!authResult.ok) return authResult.response;
   const user = authResult.user;
   const { id } = await params;
