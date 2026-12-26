@@ -27,6 +27,21 @@ import { BOTTLE_SIZE_ORDER, isSparklingType } from "@/types/wine";
 import { WINE_TYPES } from "@/types/constants";
 import { WINE_TEXT_LIMITS } from "@/lib/wine-text-limits";
 import {
+  AI_RATING_MAX,
+  AI_RATING_MIN,
+  aiRatingsEqual,
+  mergeAiRatings,
+  normalizeAiRatingsForRead,
+  normalizeTastingNotesForRead,
+  tagsEqual,
+  validateAiRatingsInput,
+  validateDrinkByInput,
+  validatePurchaseDateInput,
+  validateTagsInput,
+  validateTastingNotesInput,
+  type AiRatingsValidationResult,
+} from "@/lib/wine-details";
+import {
   assessDrinkWindow,
   validateDrinkWindowInput,
   type DrinkReadiness,
@@ -376,6 +391,41 @@ async function findFreeAlternatives(
   return alternatives;
 }
 
+// ── Shared MCP Schema Fragments ─────────────────────────────
+
+const AI_RATINGS_INPUT_SCHEMA = {
+  type: ["object", "null"],
+  description:
+    "Critic scores on the 100-point scale (50–100) keyed by rating_ws (Wine Spectator), rating_rp (Robert Parker / Wine Advocate), rating_jd (Jeb Dunnuck), and rating_ag (Antonio Galloni / Vinous). Never substitute 0–5 userRating. On cellar_update_bottle, omitted keys remain unchanged, setting a key to null clears only that score, and setting aiRatings to null clears all critic scores. Missing scores stay unknown.",
+  properties: {
+    rating_ws: {
+      type: ["number", "null"],
+      minimum: AI_RATING_MIN,
+      maximum: AI_RATING_MAX,
+      description: "Wine Spectator critic score (50–100), or null to clear only this score.",
+    },
+    rating_rp: {
+      type: ["number", "null"],
+      minimum: AI_RATING_MIN,
+      maximum: AI_RATING_MAX,
+      description: "Robert Parker / Wine Advocate critic score (50–100), or null to clear only this score.",
+    },
+    rating_jd: {
+      type: ["number", "null"],
+      minimum: AI_RATING_MIN,
+      maximum: AI_RATING_MAX,
+      description: "Jeb Dunnuck critic score (50–100), or null to clear only this score.",
+    },
+    rating_ag: {
+      type: ["number", "null"],
+      minimum: AI_RATING_MIN,
+      maximum: AI_RATING_MAX,
+      description: "Antonio Galloni / Vinous critic score (50–100), or null to clear only this score.",
+    },
+  },
+  additionalProperties: false,
+};
+
 // ── Tool Catalog ────────────────────────────────────────────
 
 export const MCP_TOOLS: McpToolDefinition[] = [
@@ -397,7 +447,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "cellar_find_bottles",
     title: "Find Bottles in Cellar",
     description:
-      "Search individual bottles by bottleId, wine metadata (name, winery, vintage, type, bottleSize, originCountry, originRegion), drinking readiness (readiness, maxEndYear, assessmentYear, sortBy), or physical location (wallName, zoneName, sectionName, shelfLabel, shelfNumber, placed). Returns exact bottle-level locations, purchase price, recorded retail estimate (distinct from purchase price and not a live quote), and drinking-window readiness assessment sorted before limiting.",
+      "Search individual bottles by bottleId, wine metadata (name, winery, vintage, type, bottleSize, originCountry, originRegion), drinking readiness (readiness, maxEndYear, assessmentYear, sortBy), or physical location (wallName, zoneName, sectionName, shelfLabel, shelfNumber, placed). Returns complete structured bottle details matching the wine detail view — including exact physical location, purchase price, recorded retail estimate (distinct from purchase price and not a live quote), drinking-window readiness, description, foodPairings, alcohol, aiRatings, tastingNotes, purchaseDate, drinkBy, barcode, tags, personal notes, userRating, short imageUrl reference (without inline base64 payloads), updatedAt, and read-only aiEnrichedAt status — sorted before limiting. When bottleId is passed, also returns the matched record under 'bottle'.",
     requiredScope: "read",
     annotations: {
       readOnlyHint: true,
@@ -556,7 +606,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "cellar_store_bottle",
     title: "Store a Bottle",
     description:
-      "Add one bottle to the cellar (placed in a specific slot/bin or unplaced). Checks existing wines to avoid accidental duplicates, validates occupancy and bottle-size fit, and returns real free alternatives if the target slot is occupied. Requires inventory:write permission.",
+      "Add one bottle to the cellar (placed in a specific slot/bin or unplaced) with optional structured wine details and bottle photo. Checks existing wines to avoid accidental duplicates, validates occupancy, bottle-size fit, dates, critic scores, tags, text limits, and images before writing, and returns real free alternatives if the target slot is occupied. Put published flavour profiles in description (not notes), critic scores (50–100) in aiRatings (never userRating), and personal tasting impressions in tastingNotes. Supply a bottle photo via imageUrl (validated public HTTPS/HTTP image URL fetched & compressed server-side, raster data URL, or existing bottle image ref), imageDataUrl, or imageBase64 (+ optional imageMimeType) for local photos (JPEG, PNG, WebP, GIF, AVIF; max 5 MiB raw; SVG rejected). Never sets aiEnrichedAt. Requires inventory:write permission.",
     requiredScope: "inventory:write",
     annotations: {
       readOnlyHint: false,
@@ -568,34 +618,77 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       type: "object",
       required: ["name"],
       properties: {
-        name: { type: "string" },
-        winery: { type: "string" },
+        name: { type: "string", description: "Non-empty wine name (max 500 chars)." },
+        winery: { type: ["string", "null"], description: "Winery/producer name (max 500 chars)." },
         vintage: { type: ["integer", "null"], minimum: 1900, maximum: 2099 },
         type: { type: "string", default: "red" },
         sparkling: { type: "boolean" },
         bottleSize: { type: "string", enum: ["half", "standard", "magnum", "large"], default: "standard" },
-        region: { type: "string" },
-        country: { type: "string" },
-        grapeVariety: { type: "string" },
-        price: { type: ["number", "null"], minimum: 0 },
-        retailPrice: { type: ["number", "null"], minimum: 0 },
-        drinkWindow: { type: ["string", "null"] },
-        disposition: { type: ["string", "null"] },
-        notes: { type: "string" },
+        region: { type: ["string", "null"], description: "Region of origin (max 500 chars)." },
+        country: { type: ["string", "null"], description: "Country of origin (max 500 chars)." },
+        grapeVariety: { type: ["string", "null"], description: "Grape variety (max 500 chars)." },
+        price: { type: ["number", "null"], minimum: 0, description: "Purchase price paid (>= 0)." },
+        retailPrice: { type: ["number", "null"], minimum: 0, description: "Recorded market/retail estimate (>= 0)." },
+        drinkWindow: {
+          type: ["string", "null"],
+          description: "Drinking window ('YYYY' or 'YYYY-YYYY', start <= end; e.g. '2026-2034'). Distinct from drinkBy.",
+        },
+        disposition: {
+          type: ["string", "null"],
+          description: "Stored disposition ('D', 'H', or 'P'). Distinct from drinkBy.",
+        },
+        purchaseDate: {
+          type: ["string", "null"],
+          description: "Date-only purchase date in 'YYYY-MM-DD' format (e.g. '2026-03-15'), preserved verbatim across time zones.",
+        },
+        drinkBy: {
+          type: ["string", "null"],
+          description: "Recommended drink-by date in 'YYYY' (e.g. '2032') or date-only 'YYYY-MM-DD' (e.g. '2032-12-31') format. Kept distinct from drinkWindow and disposition.",
+        },
+        description: {
+          type: ["string", "null"],
+          description: "Published wine/flavour description (max 20,000 chars). Do not put personal bottle comments here.",
+        },
+        foodPairings: {
+          type: ["string", "null"],
+          description: "Recommended food pairings text (max 20,000 chars, e.g. 'Roast lamb, aged Manchego').",
+        },
+        alcohol: {
+          type: ["string", "null"],
+          description: "Alcohol by volume (ABV) text (max 500 chars, e.g. '13.5%').",
+        },
+        aiRatings: AI_RATINGS_INPUT_SCHEMA,
+        tastingNotes: {
+          type: ["string", "null"],
+          description: "Explicitly supplied personal tasting notes in free-text format (max 20,000 chars). Separate from notes, description, and consumption history.",
+        },
+        barcode: {
+          type: ["string", "null"],
+          description: "Bottle barcode as text, preserving leading zeroes (max 500 chars, e.g. '0012345678905').",
+        },
+        tags: {
+          type: ["array", "null"],
+          items: { type: "string" },
+          description: "Custom tag list (max 50 non-empty tags, max 60 chars each, e.g. ['Cellar Favorite', 'Gift']).",
+        },
+        notes: {
+          type: ["string", "null"],
+          description: "Personal bottle comments (max 20,000 chars). Keep published research out of notes.",
+        },
         imageUrl: {
           type: ["string", "null"],
           description:
-            "Optional label image to store: a public http(s) image URL (downloaded and stored server-side), a raster data URL ('data:image/...;base64,...'), or an existing bottle image ref.",
+            "Optional bottle photo: validated public HTTPS/HTTP image URL (fetched & compressed server-side), raster data URL ('data:image/<jpeg|png|webp|gif|avif>;base64,...') for a local photo, or an existing bottle image ref. Max 5 MiB raw; SVG rejected.",
         },
         imageDataUrl: {
           type: ["string", "null"],
           description:
-            "Optional raster data URL ('data:image/<jpeg|png|webp|gif|avif>;base64,...') to store. Mutually exclusive with imageUrl and imageBase64.",
+            "Optional local photo as raster data URL ('data:image/<jpeg|png|webp|gif|avif>;base64,...', max 5 MiB raw). Mutually exclusive with imageUrl and imageBase64.",
         },
         imageBase64: {
           type: ["string", "null"],
           description:
-            "Optional raw base64-encoded raster image without a data-URL prefix. Mutually exclusive with imageUrl and imageDataUrl.",
+            "Optional local photo as raw base64-encoded raster bytes (JPEG, PNG, WebP, GIF, or AVIF; max 5 MiB raw) without a data-URL prefix. Mutually exclusive with imageUrl and imageDataUrl.",
         },
         imageMimeType: {
           type: ["string", "null"],
@@ -621,7 +714,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "cellar_update_bottle",
     title: "Correct Details on One Existing Bottle",
     description:
-      "Patch descriptive details, drinking window, recorded retail estimate, or label image on ONE specific bottle by bottleId without replacing, moving, merging, or modifying sibling copies. Omitted fields stay unchanged. To store a label photo, pass imageUrl (public http(s) image URL downloaded & compressed server-side, raster data URL, or existing bottle image ref), imageDataUrl, or imageBase64 (with optional imageMimeType). To clear optional text fields (winery, country, region, grapeVariety, notes, drinkWindow, disposition) or the image, pass null or empty string \"\". To clear optional numeric fields (vintage, price, retailPrice), pass null. Purchase price and retailPrice are updated independently. Pass expectedUpdatedAt or expectedCurrentLocation to reject stale edits without partial changes. Requires inventory:write permission.",
+      "Patch descriptive details, drinking window, recorded retail estimate, critic scores, tasting notes, dates, barcode, tags, or bottle photo on ONE specific bottle by bottleId without replacing, moving, altering orientation, propagating to matching sibling copies, creating history, or setting aiEnrichedAt. Omitted fields stay unchanged (including personal notes, userRating, purchase price, retail estimate, and tastingNotes). Never automatically parses or deletes existing notes; pass notes explicitly only to update or restore known comment text. To clear optional text/date/image fields (winery, country, region, grapeVariety, description, foodPairings, alcohol, notes, tastingNotes, purchaseDate, drinkBy, barcode, drinkWindow, disposition, imageUrl/imageDataUrl/imageBase64), pass null or empty string \"\". To clear optional numeric fields (vintage, price, retailPrice), pass null. For tags, passing an array replaces the list; passing [] or null clears all tags. For aiRatings, pass an object with any subset of rating_ws/rating_rp/rating_jd/rating_ag (50–100) to update or null individual keys without losing other scores, or pass aiRatings: null to clear all critic scores (never substitute userRating). For local photos, supply imageDataUrl or imageBase64 (+ optional imageMimeType), or use REST PUT /api/v1/wines/:id/image. Pass expectedUpdatedAt or expectedCurrentLocation to reject stale edits atomically without partial writes. Requires inventory:write permission.",
     requiredScope: "inventory:write",
     annotations: {
       readOnlyHint: false,
@@ -634,8 +727,8 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       required: ["bottleId"],
       properties: {
         bottleId: { type: "string", description: "Exact bottle ID to patch." },
-        name: { type: "string", description: "Non-empty wine name (cannot be cleared)." },
-        winery: { type: ["string", "null"], description: "Winery/producer name. Pass null or \"\" to clear." },
+        name: { type: "string", description: "Non-empty wine name (max 500 chars; cannot be cleared)." },
+        winery: { type: ["string", "null"], description: "Winery/producer name (max 500 chars). Pass null or \"\" to clear." },
         vintage: {
           type: ["integer", "null"],
           minimum: 1900,
@@ -648,9 +741,9 @@ export const MCP_TOOLS: McpToolDefinition[] = [
             "Wine colour/type (red, white, rosé, orange, green, dessert, fortified, sparkling).",
         },
         sparkling: { type: "boolean", description: "Whether the wine is sparkling (orthogonal to colour)." },
-        country: { type: ["string", "null"], description: "Country of origin. Pass null or \"\" to clear." },
-        region: { type: ["string", "null"], description: "Region of origin. Pass null or \"\" to clear." },
-        grapeVariety: { type: ["string", "null"], description: "Grape variety. Pass null or \"\" to clear." },
+        country: { type: ["string", "null"], description: "Country of origin (max 500 chars). Pass null or \"\" to clear." },
+        region: { type: ["string", "null"], description: "Region of origin (max 500 chars). Pass null or \"\" to clear." },
+        grapeVariety: { type: ["string", "null"], description: "Grape variety (max 500 chars). Pass null or \"\" to clear." },
         price: {
           type: ["number", "null"],
           minimum: 0,
@@ -661,29 +754,66 @@ export const MCP_TOOLS: McpToolDefinition[] = [
           minimum: 0,
           description: "Recorded market/retail estimate (>= 0, not a live quote). Pass null to clear; 0 is distinct from unknown. Does not alter purchase price.",
         },
-        notes: { type: ["string", "null"], description: "Personal bottle notes. Pass null or \"\" to clear." },
+        description: {
+          type: ["string", "null"],
+          description: "Published wine/flavour description (max 20,000 chars). Keep personal comments in notes. Pass null or \"\" to clear.",
+        },
+        foodPairings: {
+          type: ["string", "null"],
+          description: "Recommended food pairings text (max 20,000 chars, e.g. 'Roast lamb, aged Manchego'). Pass null or \"\" to clear.",
+        },
+        alcohol: {
+          type: ["string", "null"],
+          description: "ABV text (max 500 chars, e.g. '13.5%'). Pass null or \"\" to clear.",
+        },
+        aiRatings: AI_RATINGS_INPUT_SCHEMA,
+        tastingNotes: {
+          type: ["string", "null"],
+          description: "Explicitly supplied personal tasting notes in free-text format (max 20,000 chars). Separate from notes, description, and consumption history. Pass null or \"\" to clear.",
+        },
+        purchaseDate: {
+          type: ["string", "null"],
+          description: "Date-only purchase date in 'YYYY-MM-DD' format (e.g. '2026-03-15'), preserved verbatim across time zones. Pass null or \"\" to clear.",
+        },
+        drinkBy: {
+          type: ["string", "null"],
+          description: "Recommended drink-by date in 'YYYY' (e.g. '2032') or date-only 'YYYY-MM-DD' (e.g. '2032-12-31') format. Distinct from drinkWindow and disposition. Pass null or \"\" to clear.",
+        },
+        barcode: {
+          type: ["string", "null"],
+          description: "Bottle barcode as text, preserving leading zeroes (max 500 chars, e.g. '0012345678905'). Pass null or \"\" to clear.",
+        },
+        tags: {
+          type: ["array", "null"],
+          items: { type: "string" },
+          description: "Replaces the bottle's tag list (max 50 non-empty tags, max 60 chars each). Pass [] or null to clear all tags; omit to leave unchanged.",
+        },
+        notes: {
+          type: ["string", "null"],
+          description: "Personal bottle comments (max 20,000 chars). Omit to preserve unchanged; pass null or \"\" to clear, or pass exact comment text to restore.",
+        },
         drinkWindow: {
           type: ["string", "null"],
-          description: "Drinking window ('YYYY' or 'YYYY-YYYY', start <= end). Pass null or \"\" to clear.",
+          description: "Drinking window ('YYYY' or 'YYYY-YYYY', start <= end). Distinct from drinkBy. Pass null or \"\" to clear.",
         },
         disposition: {
           type: ["string", "null"],
-          description: "Stored disposition ('D', 'H', or 'P'). Pass null or \"\" to clear.",
+          description: "Stored disposition ('D', 'H', or 'P'). Distinct from drinkBy. Pass null or \"\" to clear.",
         },
         imageUrl: {
           type: ["string", "null"],
           description:
-            "Label image to store: public http(s) image URL (fetched & stored server-side), raster data URL ('data:image/...;base64,...'), or existing bottle image ref. Pass null or \"\" to clear.",
+            "Bottle photo to store: validated public HTTPS/HTTP image URL (fetched & compressed server-side), raster data URL ('data:image/<jpeg|png|webp|gif|avif>;base64,...') for a local photo, or existing bottle image ref. Max 5 MiB raw; SVG rejected. Pass null or \"\" to clear.",
         },
         imageDataUrl: {
           type: ["string", "null"],
           description:
-            "Raster data URL ('data:image/<jpeg|png|webp|gif|avif>;base64,...') to store. Pass null or \"\" to clear. Mutually exclusive with imageUrl and imageBase64.",
+            "Local photo as raster data URL ('data:image/<jpeg|png|webp|gif|avif>;base64,...', max 5 MiB raw). Pass null or \"\" to clear. Mutually exclusive with imageUrl and imageBase64.",
         },
         imageBase64: {
           type: ["string", "null"],
           description:
-            "Raw base64-encoded raster image (JPEG, PNG, WebP, GIF, or AVIF) without a data-URL prefix. Pass null or \"\" to clear. Mutually exclusive with imageUrl and imageDataUrl.",
+            "Local photo as raw base64-encoded raster bytes (JPEG, PNG, WebP, GIF, or AVIF; max 5 MiB raw) without a data-URL prefix. Pass null or \"\" to clear. Mutually exclusive with imageUrl and imageDataUrl.",
         },
         imageMimeType: {
           type: ["string", "null"],
@@ -1152,14 +1282,24 @@ interface McpBottleSource {
   region: string;
   country: string;
   grapeVariety: string;
+  barcode?: string | null;
   userRating: number | null;
   imageUrl?: string | null;
   price?: number | null;
   retailPrice?: number | null;
   retailPriceUpdatedAt?: Date | string | null;
+  purchaseDate?: string | null;
+  drinkBy?: string | null;
   notes?: string | null;
+  description?: string | null;
+  foodPairings?: string | null;
+  alcohol?: string | null;
+  tastingNotes?: unknown;
+  aiRatings?: unknown;
+  tags?: string[] | null;
   disposition: string;
   drinkWindow: string;
+  aiEnrichedAt?: Date | string | null;
   updatedAt?: Date | string | null;
 }
 
@@ -1194,6 +1334,7 @@ function formatMcpBottle(
     region: w.region,
     country: w.country,
     grapeVariety: w.grapeVariety,
+    barcode: w.barcode ?? "",
     userRating: w.userRating,
     hasImage: Boolean(w.imageUrl),
     imageUrl: apiListImageUrl(w.id, w.imageUrl),
@@ -1205,6 +1346,14 @@ function formatMcpBottle(
       valuationDate,
       isLiveQuote: false,
     },
+    purchaseDate: w.purchaseDate ?? "",
+    drinkBy: w.drinkBy ?? "",
+    description: w.description ?? "",
+    foodPairings: w.foodPairings ?? "",
+    alcohol: w.alcohol ?? "",
+    aiRatings: normalizeAiRatingsForRead(w.aiRatings),
+    tastingNotes: normalizeTastingNotesForRead(w.tastingNotes),
+    tags: Array.isArray(w.tags) ? w.tags : [],
     notes: w.notes ?? "",
     disposition: w.disposition ?? "",
     drinkWindow: w.drinkWindow ?? "",
@@ -1216,6 +1365,7 @@ function formatMcpBottle(
     readinessSource: assessment.readinessSource,
     effectiveDisposition: assessment.effectiveDisposition,
     location: loc,
+    aiEnrichedAt: toIsoOrNull(w.aiEnrichedAt),
     updatedAt: toIsoOrNull(w.updatedAt),
   };
 }
@@ -1352,11 +1502,19 @@ async function handleFindBottles(
         region: true,
         country: true,
         grapeVariety: true,
+        barcode: true,
         userRating: true,
         imageUrl: true,
         price: true,
         retailPrice: true,
         retailPriceUpdatedAt: true,
+        purchaseDate: true,
+        drinkBy: true,
+        description: true,
+        foodPairings: true,
+        alcohol: true,
+        tastingNotes: true,
+        aiRatings: true,
         disposition: true,
         drinkWindow: true,
         notes: true,
@@ -1366,6 +1524,7 @@ async function handleFindBottles(
         col: true,
         depth: true,
         orientation: true,
+        aiEnrichedAt: true,
         updatedAt: true,
       },
     }),
@@ -1477,6 +1636,7 @@ async function handleFindBottles(
           w.region,
           w.country,
           w.grapeVariety,
+          w.barcode ?? "",
           w.type,
           w.notes,
           ...(w.tags ?? []),
@@ -1536,6 +1696,7 @@ async function handleFindBottles(
       totalMatches: matches.length,
       returned: sliced.length,
       bottles: sliced,
+      ...(bottleIdFilter ? { bottle: sliced[0] ?? null } : {}),
     }
   );
 }
@@ -1891,9 +2052,114 @@ async function handleStoreBottle(
   }
 
   const name = typeof args.name === "string" ? args.name.trim() : "";
-  if (!name) return errResult("Field 'name' is required.");
+  if (!name) return errResult("Field 'name' is required.", { code: "INVALID_ARGUMENTS" });
+  if (name.length > WINE_TEXT_LIMITS.short) {
+    return errResult(
+      `Field 'name' exceeds maximum length of ${WINE_TEXT_LIMITS.short} characters.`,
+      { code: "INVALID_ARGUMENTS" }
+    );
+  }
 
-  const winery = typeof args.winery === "string" ? args.winery.trim() : "";
+  const shortFields: Record<
+    "winery" | "region" | "country" | "grapeVariety" | "alcohol" | "barcode",
+    string
+  > = {
+    winery: "",
+    region: "",
+    country: "",
+    grapeVariety: "",
+    alcohol: "",
+    barcode: "",
+  };
+  for (const field of [
+    "winery",
+    "region",
+    "country",
+    "grapeVariety",
+    "alcohol",
+    "barcode",
+  ] as const) {
+    if (args[field] !== undefined && args[field] !== null) {
+      const val = (args[field] as string).trim();
+      if (val.length > WINE_TEXT_LIMITS.short) {
+        return errResult(
+          `Field '${field}' exceeds maximum length of ${WINE_TEXT_LIMITS.short} characters.`,
+          { code: "INVALID_ARGUMENTS" }
+        );
+      }
+      shortFields[field] = val;
+    }
+  }
+
+  const longFields: Record<"notes" | "description" | "foodPairings", string> = {
+    notes: "",
+    description: "",
+    foodPairings: "",
+  };
+  for (const field of ["notes", "description", "foodPairings"] as const) {
+    if (args[field] !== undefined && args[field] !== null) {
+      const val = (args[field] as string).trim();
+      if (val.length > WINE_TEXT_LIMITS.long) {
+        return errResult(
+          `Field '${field}' exceeds maximum length of ${WINE_TEXT_LIMITS.long} characters.`,
+          { code: "INVALID_ARGUMENTS" }
+        );
+      }
+      longFields[field] = val;
+    }
+  }
+
+  const rawTypeInput = typeof args.type === "string" ? args.type : "red";
+  const typeCheck = validateWineType(rawTypeInput);
+  if (!typeCheck.ok) {
+    return errResult(typeCheck.error, { code: "INVALID_ARGUMENTS" });
+  }
+  const rawType = typeCheck.value;
+
+  const drinkWindowCheck = validateDrinkWindowInput(
+    args.drinkWindow as string | null | undefined
+  );
+  if (!drinkWindowCheck.ok) {
+    return errResult(drinkWindowCheck.error, { code: "INVALID_ARGUMENTS" });
+  }
+  const dispositionCheck = validateDisposition(
+    args.disposition as string | null | undefined
+  );
+  if (!dispositionCheck.ok) {
+    return errResult(dispositionCheck.error, { code: "INVALID_ARGUMENTS" });
+  }
+  const purchaseDateCheck = validatePurchaseDateInput(
+    args.purchaseDate as string | null | undefined
+  );
+  if (!purchaseDateCheck.ok) {
+    return errResult(purchaseDateCheck.error, { code: "INVALID_ARGUMENTS" });
+  }
+  const drinkByCheck = validateDrinkByInput(
+    args.drinkBy as string | null | undefined
+  );
+  if (!drinkByCheck.ok) {
+    return errResult(drinkByCheck.error, { code: "INVALID_ARGUMENTS" });
+  }
+  const tastingNotesCheck = validateTastingNotesInput(
+    args.tastingNotes as string | null | undefined
+  );
+  if (!tastingNotesCheck.ok) {
+    return errResult(tastingNotesCheck.error, { code: "INVALID_ARGUMENTS" });
+  }
+  const tagsCheck = validateTagsInput(args.tags);
+  if (!tagsCheck.ok) {
+    return errResult(tagsCheck.error, { code: "INVALID_ARGUMENTS" });
+  }
+  let storedAiRatings = null as ReturnType<typeof mergeAiRatings>;
+  if (args.aiRatings !== undefined) {
+    const ratingsCheck = validateAiRatingsInput(args.aiRatings, "create");
+    if (!ratingsCheck.ok) {
+      return errResult(ratingsCheck.error, { code: "INVALID_ARGUMENTS" });
+    }
+    storedAiRatings = mergeAiRatings(null, ratingsCheck);
+  }
+
+  const winery = shortFields.winery;
   const vintage = typeof args.vintage === "number" ? args.vintage : null;
   const bottleSize = (
     typeof args.bottleSize === "string" &&
@@ -2023,26 +2289,6 @@ async function handleStoreBottle(
     resolvedOrientation = null;
   }
 
-  const rawTypeInput = typeof args.type === "string" ? args.type : "red";
-  const typeCheck = validateWineType(rawTypeInput);
-  if (!typeCheck.ok) {
-    return errResult(typeCheck.error, { code: "INVALID_ARGUMENTS" });
-  }
-  const rawType = typeCheck.value;
-
-  const drinkWindowCheck = validateDrinkWindowInput(
-    args.drinkWindow as string | null | undefined
-  );
-  if (!drinkWindowCheck.ok) {
-    return errResult(drinkWindowCheck.error, { code: "INVALID_ARGUMENTS" });
-  }
-  const dispositionCheck = validateDisposition(
-    args.disposition as string | null | undefined
-  );
-  if (!dispositionCheck.ok) {
-    return errResult(dispositionCheck.error, { code: "INVALID_ARGUMENTS" });
-  }
-
   const resolvedImage = await resolveWineImageInput(userId, {
     imageUrl: args.imageUrl,
     imageDataUrl: args.imageDataUrl,
@@ -2054,6 +2300,7 @@ async function handleStoreBottle(
   }
   const storedImageUrl =
     resolvedImage.action === "set" ? resolvedImage.dataUrl : "";
+  const assessmentYear = new Date().getFullYear();
 
   try {
     const txOut = await prisma.$transaction(async (tx) => {
@@ -2146,22 +2393,29 @@ async function handleStoreBottle(
           type: rawType,
           sparkling: args.sparkling !== undefined ? !!args.sparkling : isSparklingType(rawType),
           bottleSize,
-          region: typeof args.region === "string" ? args.region.trim() : "",
-          country: typeof args.country === "string" ? args.country.trim() : "",
-          grapeVariety: typeof args.grapeVariety === "string" ? args.grapeVariety.trim() : "",
+          region: shortFields.region,
+          country: shortFields.country,
+          grapeVariety: shortFields.grapeVariety,
+          barcode: shortFields.barcode,
           imageUrl: storedImageUrl,
           price: typeof args.price === "number" ? args.price : null,
           retailPrice: storeRetailPrice,
           ...(storeRetailPrice !== null ? { retailPriceUpdatedAt: new Date() } : {}),
+          purchaseDate: purchaseDateCheck.normalized,
+          drinkBy: drinkByCheck.normalized,
+          description: longFields.description,
+          foodPairings: longFields.foodPairings,
+          alcohol: shortFields.alcohol,
           drinkWindow: drinkWindowCheck.normalized,
           disposition: dispositionCheck.value,
-          notes: typeof args.notes === "string" ? args.notes.trim() : "",
+          notes: longFields.notes,
+          tags: tagsCheck.tags,
           row: resolvedRow,
           col: finalCol,
           depth: resolvedDepth,
           orientation: resolvedOrientation,
-          tastingNotes: Prisma.JsonNull,
-          aiRatings: Prisma.JsonNull,
+          tastingNotes: (tastingNotesCheck.value ?? Prisma.JsonNull) as Prisma.InputJsonValue,
+          aiRatings: (storedAiRatings ?? Prisma.JsonNull) as Prisma.InputJsonValue,
         },
       });
 
@@ -2177,14 +2431,15 @@ async function handleStoreBottle(
         walls
       );
 
+      const formattedBottle = formatMcpBottle(created, loc, assessmentYear);
       const resPayload = {
         bottleId: created.id,
         name: created.name,
         winery: created.winery,
         vintage: created.vintage,
         bottleSize: created.bottleSize,
-        hasImage: Boolean(created.imageUrl),
-        imageUrl: apiListImageUrl(created.id, created.imageUrl),
+        hasImage: formattedBottle.hasImage,
+        imageUrl: formattedBottle.imageUrl,
         ...(resolvedImage.action === "set"
           ? {
               image: {
@@ -2197,10 +2452,12 @@ async function handleStoreBottle(
               },
             }
           : {}),
-        price: created.price ?? null,
-        retailPrice: created.retailPrice ?? null,
-        drinkWindow: created.drinkWindow ?? "",
-        updatedAt: toIsoOrNull(created.updatedAt),
+        price: formattedBottle.price,
+        retailPrice: formattedBottle.retailPrice,
+        drinkWindow: formattedBottle.drinkWindow,
+        aiEnrichedAt: formattedBottle.aiEnrichedAt,
+        updatedAt: formattedBottle.updatedAt,
+        bottle: formattedBottle,
         location: loc,
       };
 
@@ -2281,6 +2538,15 @@ const PATCHABLE_BOTTLE_FIELDS = [
   "grapeVariety",
   "price",
   "retailPrice",
+  "description",
+  "foodPairings",
+  "alcohol",
+  "aiRatings",
+  "tastingNotes",
+  "purchaseDate",
+  "drinkBy",
+  "barcode",
+  "tags",
   "notes",
   "drinkWindow",
   "disposition",
@@ -2341,7 +2607,14 @@ async function handleUpdateBottle(
     patch.name = trimmed;
   }
 
-  for (const shortField of ["winery", "country", "region", "grapeVariety"] as const) {
+  for (const shortField of [
+    "winery",
+    "country",
+    "region",
+    "grapeVariety",
+    "alcohol",
+    "barcode",
+  ] as const) {
     if (args[shortField] !== undefined) {
       suppliedFieldCount++;
       const val = args[shortField] === null ? "" : (args[shortField] as string).trim();
@@ -2355,16 +2628,66 @@ async function handleUpdateBottle(
     }
   }
 
-  if (args.notes !== undefined) {
-    suppliedFieldCount++;
-    const val = args.notes === null ? "" : (args.notes as string).trim();
-    if (val.length > WINE_TEXT_LIMITS.long) {
-      return errResult(
-        `Field 'notes' exceeds maximum length of ${WINE_TEXT_LIMITS.long} characters.`,
-        { code: "INVALID_ARGUMENTS" }
-      );
+  for (const longField of ["notes", "description", "foodPairings"] as const) {
+    if (args[longField] !== undefined) {
+      suppliedFieldCount++;
+      const val = args[longField] === null ? "" : (args[longField] as string).trim();
+      if (val.length > WINE_TEXT_LIMITS.long) {
+        return errResult(
+          `Field '${longField}' exceeds maximum length of ${WINE_TEXT_LIMITS.long} characters.`,
+          { code: "INVALID_ARGUMENTS" }
+        );
+      }
+      patch[longField] = val;
     }
-    patch.notes = val;
+  }
+
+  let validatedAiRatings: Extract<AiRatingsValidationResult, { ok: true }> | null = null;
+  if (args.aiRatings !== undefined) {
+    suppliedFieldCount++;
+    const ratingsCheck = validateAiRatingsInput(args.aiRatings, "patch");
+    if (!ratingsCheck.ok) {
+      return errResult(ratingsCheck.error, { code: "INVALID_ARGUMENTS" });
+    }
+    validatedAiRatings = ratingsCheck;
+  }
+
+  let validatedTastingNotes: { value: string | null } | null = null;
+  if (args.tastingNotes !== undefined) {
+    suppliedFieldCount++;
+    const tnCheck = validateTastingNotesInput(args.tastingNotes as string | null);
+    if (!tnCheck.ok) {
+      return errResult(tnCheck.error, { code: "INVALID_ARGUMENTS" });
+    }
+    validatedTastingNotes = { value: tnCheck.value };
+    patch.tastingNotes = tnCheck.value ?? Prisma.JsonNull;
+  }
+
+  if (args.purchaseDate !== undefined) {
+    suppliedFieldCount++;
+    const pdCheck = validatePurchaseDateInput(args.purchaseDate as string | null);
+    if (!pdCheck.ok) {
+      return errResult(pdCheck.error, { code: "INVALID_ARGUMENTS" });
+    }
+    patch.purchaseDate = pdCheck.normalized;
+  }
+
+  if (args.drinkBy !== undefined) {
+    suppliedFieldCount++;
+    const dbCheck = validateDrinkByInput(args.drinkBy as string | null);
+    if (!dbCheck.ok) {
+      return errResult(dbCheck.error, { code: "INVALID_ARGUMENTS" });
+    }
+    patch.drinkBy = dbCheck.normalized;
+  }
+
+  if (args.tags !== undefined) {
+    suppliedFieldCount++;
+    const tagsCheck = validateTagsInput(args.tags);
+    if (!tagsCheck.ok) {
+      return errResult(tagsCheck.error, { code: "INVALID_ARGUMENTS" });
+    }
+    patch.tags = tagsCheck.tags;
   }
 
   if (args.vintage !== undefined) {
@@ -2539,15 +2862,26 @@ async function handleUpdateBottle(
       }
 
       // Compute exact field-level diff before mutating (single bottle only —
-      // never propagates to sibling copies or merges records).
+      // never propagates to sibling copies or merges records, and never sets
+      // aiEnrichedAt). Merge aiRatings against the locked live row so a single
+      // critic score can be updated or cleared without losing others.
+      const txPatch: Record<string, unknown> = { ...patch };
+      const beforeAiRatings = normalizeAiRatingsForRead(live.aiRatings);
+      const afterAiRatings = validatedAiRatings
+        ? mergeAiRatings(live.aiRatings, validatedAiRatings)
+        : beforeAiRatings;
+      if (validatedAiRatings) {
+        txPatch.aiRatings = afterAiRatings ?? Prisma.JsonNull;
+      }
+
       const changes: Record<string, { before: unknown; after: unknown }> = {};
       const changedFields: string[] = [];
       const liveRecord = live as unknown as Record<string, unknown>;
       for (const field of PATCHABLE_BOTTLE_FIELDS) {
-        if (!(field in patch)) continue;
+        if (!(field in txPatch)) continue;
         if (field === "imageUrl") {
           const beforeRaw = (live.imageUrl ?? "") as string;
-          const afterRaw = patch.imageUrl as string;
+          const afterRaw = txPatch.imageUrl as string;
           if (beforeRaw !== afterRaw) {
             changedFields.push("imageUrl");
             changes.imageUrl = {
@@ -2557,8 +2891,33 @@ async function handleUpdateBottle(
           }
           continue;
         }
+        if (field === "aiRatings") {
+          if (!aiRatingsEqual(beforeAiRatings, afterAiRatings)) {
+            changedFields.push("aiRatings");
+            changes.aiRatings = { before: beforeAiRatings, after: afterAiRatings };
+          }
+          continue;
+        }
+        if (field === "tastingNotes") {
+          const beforeTn = normalizeTastingNotesForRead(live.tastingNotes);
+          const afterTn = validatedTastingNotes ? validatedTastingNotes.value : beforeTn;
+          if (beforeTn !== afterTn) {
+            changedFields.push("tastingNotes");
+            changes.tastingNotes = { before: beforeTn, after: afterTn };
+          }
+          continue;
+        }
+        if (field === "tags") {
+          const beforeTags = Array.isArray(live.tags) ? live.tags : [];
+          const afterTags = txPatch.tags as string[];
+          if (!tagsEqual(beforeTags, afterTags)) {
+            changedFields.push("tags");
+            changes.tags = { before: beforeTags, after: afterTags };
+          }
+          continue;
+        }
         const beforeVal = liveRecord[field] ?? (field === "vintage" || field === "price" || field === "retailPrice" ? null : "");
-        const afterVal = patch[field];
+        const afterVal = txPatch[field];
         if (beforeVal !== afterVal) {
           changedFields.push(field);
           changes[field] = { before: beforeVal, after: afterVal };
@@ -2566,13 +2925,13 @@ async function handleUpdateBottle(
       }
 
       // Update ONLY this single bottle (never propagates to siblings, never
-      // touches location/orientation/history). Skip the write when the caller
-      // only sent back the bottle's own unchanged image reference.
+      // touches location/orientation/history/aiEnrichedAt). Skip the DB write
+      // when nothing actually changed (e.g. unchanged image ref or no-op retry).
       const updated =
-        Object.keys(patch).length > 0
+        changedFields.length > 0
           ? await tx.wine.update({
               where: { id: bottleId },
-              data: patch as Prisma.WineUpdateInput,
+              data: txPatch as Prisma.WineUpdateInput,
             })
           : live;
 

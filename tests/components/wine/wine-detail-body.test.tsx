@@ -113,4 +113,56 @@ describe("WineDetailBody", () => {
     render(<WineDetailBody data={{ name: "CapType", type: "White" }} />);
     expect(screen.getByText("White")).toBeInTheDocument();
   });
+
+  it("renders all MCP-written structured details including photo, leading-zero barcode, dates, critic scores, pairings, tasting notes, and personal notes", () => {
+    render(
+      <WineDetailBody
+        data={{
+          name: "Hermitage La Chapelle",
+          winery: "Paul Jaboulet Aîné",
+          vintage: 2018,
+          type: "red",
+          imageUrl: "/api/wine-image/wine_mcp_1?v=abc123",
+          region: "Northern Rhône",
+          country: "France",
+          grapeVariety: "Syrah",
+          alcohol: "14.5%",
+          drinkWindow: "2026-2045",
+          drinkBy: "2045",
+          price: 185,
+          retailPrice: 230,
+          purchaseDate: "2025-11-04",
+          barcode: "00328294012345",
+          description: "Deep blackberry, smoked meat, and crushed granite.",
+          foodPairings: "Venison loin, aged Comté",
+          tastingNotes: "Tasted from barrel: intense cassis.",
+          notes: "Bought at estate with Mom",
+          disposition: "H",
+          sparkling: false,
+          tags: ["Cellar Favorite", "Rhône Icon"],
+          aiRatings: { rating_ws: 96, rating_rp: 98, rating_jd: 99, rating_ag: 97 },
+          cdScore: null,
+          cdRatingCount: 0,
+        }}
+      />
+    );
+
+    const img = screen.getByAltText("Hermitage La Chapelle wine label") as HTMLImageElement;
+    expect(img.getAttribute("src")).toBe("/api/wine-image/wine_mcp_1?v=abc123");
+    expect(screen.getByText("00328294012345")).toBeInTheDocument();
+    expect(screen.getByText("2025-11-04")).toBeInTheDocument();
+    expect(screen.getByText("2045")).toBeInTheDocument();
+    expect(screen.getByText("2026-2045")).toBeInTheDocument();
+    expect(screen.getByText("14.5%")).toBeInTheDocument();
+    expect(screen.getByText("Deep blackberry, smoked meat, and crushed granite.")).toBeInTheDocument();
+    expect(screen.getByText("Venison loin, aged Comté")).toBeInTheDocument();
+    expect(screen.getByText("Tasted from barrel: intense cassis.")).toBeInTheDocument();
+    expect(screen.getByText("Bought at estate with Mom")).toBeInTheDocument();
+    expect(screen.getByText("Cellar Favorite")).toBeInTheDocument();
+    expect(screen.getByText("Rhône Icon")).toBeInTheDocument();
+    expect(screen.getByText(/Wine Spectator/)).toBeInTheDocument();
+    expect(screen.getByText(/Robert Parker/)).toBeInTheDocument();
+    expect(screen.getByText(/Jeb Dunnuck/)).toBeInTheDocument();
+    expect(screen.getByText(/Antonio Galloni/)).toBeInTheDocument();
+  });
 });

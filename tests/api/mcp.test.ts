@@ -204,6 +204,7 @@ vi.mock("@/lib/db", () => {
         const now = new Date();
         const w = {
           id: nextId("wine"),
+          barcode: "",
           winery: "",
           region: "",
           country: "",
@@ -212,11 +213,16 @@ vi.mock("@/lib/db", () => {
           price: null,
           retailPrice: null,
           retailPriceUpdatedAt: null,
+          purchaseDate: "",
+          drinkBy: "",
           imageUrl: "",
           notes: "",
           description: "",
           foodPairings: "",
           alcohol: "",
+          tastingNotes: null,
+          aiRatings: null,
+          aiEnrichedAt: null,
           disposition: "",
           drinkWindow: "",
           tags: [],
@@ -1870,5 +1876,508 @@ describe("Native MCP Server (Issue #2)", () => {
     });
     expect(replayClear.body.result.isError).toBeFalsy();
     expect(replayClear.body.result.structuredContent.replayed).toBe(true);
+  });
+
+  it("#30: reads and writes bottle photos and structured wine details across two copies, with single-score merge, explicit clearing, guards, and synthetic cleanup", async () => {
+    const TINY_PNG_B64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const TINY_PNG_BYTES = Buffer.from(TINY_PNG_B64, "base64");
+    const TINY_PNG_DATA_URL = `data:image/png;base64,${TINY_PNG_B64}`;
+    // Distinct 1x1 blue PNG for verifying photo replacement
+    const BLUE_PNG_B64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPj/HwADBwIAMCbHYQAAAABJRU5ErkJggg==";
+    const BLUE_PNG_DATA_URL = `data:image/png;base64,${BLUE_PNG_B64}`;
+
+    // 1. tools/list exposes all structured detail fields on cellar_store_bottle and cellar_update_bottle
+    const listRes = await rpc("cd_mcp_inv", "tools/list");
+    const toolsByName = new Map<string, { inputSchema: { properties: Record<string, unknown> } }>(
+      listRes.body.result.tools.map((t: { name: string; inputSchema: { properties: Record<string, unknown> } }) => [t.name, t])
+    );
+    const expectedDetailFields = [
+      "description",
+      "foodPairings",
+      "alcohol",
+      "imageUrl",
+      "imageDataUrl",
+      "imageBase64",
+      "imageMimeType",
+      "aiRatings",
+      "tastingNotes",
+      "purchaseDate",
+      "drinkBy",
+      "barcode",
+      "tags",
+    ];
+    for (const toolName of ["cellar_store_bottle", "cellar_update_bottle"]) {
+      const props = toolsByName.get(toolName)!.inputSchema.properties;
+      for (const field of expectedDetailFields) {
+        expect(props).toHaveProperty(field);
+      }
+      // aiEnrichedAt is read-only status, never writable
+      expect(props).not.toHaveProperty("aiEnrichedAt");
+    }
+
+    // 2. Two copies of the same wine with different private comments, costs, and positions
+    // Copy 1: stored at intake with validated HTTPS product image + full structured metadata
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(TINY_PNG_BYTES, {
+        status: 200,
+        headers: { "Content-Type": "image/png" },
+      })
+    );
+    const storeCopy1 = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_store_bottle",
+      arguments: {
+        name: "Hermitage La Chapelle",
+        winery: "Paul Jaboulet Aîné",
+        vintage: 2018,
+        type: "red",
+        region: "Northern Rhône",
+        country: "France",
+        grapeVariety: "Syrah",
+        price: 185,
+        retailPrice: 230,
+        notes: "Copy 1 personal comment: bought in Lyon",
+        description: "Deep blackberry, smoked meat, black olive, and crushed granite.",
+        foodPairings: "Venison loin, pepper-crusted ribeye, aged Comté",
+        alcohol: "14.5%",
+        aiRatings: { rating_ws: 96, rating_rp: 98, rating_jd: 99, rating_ag: 97 },
+        tastingNotes: "Tasted from barrel: intense cassis and graphite.",
+        purchaseDate: "2025-11-04",
+        drinkBy: "2045",
+        drinkWindow: "2026-2045",
+        disposition: "H",
+        barcode: "00328294012345",
+        tags: ["Cellar Favorite", "Rhône Icon"],
+        imageUrl: "https://93.184.216.34/la-chapelle-2018.png",
+        cabinetId: "sec_1",
+        row: 1,
+        col: 0,
+        idempotencyKey: "store-chapelle-copy1",
+      },
+    });
+    fetchSpy.mockRestore();
+    expect(storeCopy1.body.result.isError).toBeFalsy();
+    const copy1Id = storeCopy1.body.result.structuredContent.bottleId as string;
+    expect(storeCopy1.body.result.structuredContent.aiEnrichedAt).toBeNull();
+    expect(storeCopy1.body.result.structuredContent.bottle).toMatchObject({
+      bottleId: copy1Id,
+      description: "Deep blackberry, smoked meat, black olive, and crushed granite.",
+      foodPairings: "Venison loin, pepper-crusted ribeye, aged Comté",
+      alcohol: "14.5%",
+      aiRatings: { rating_ws: 96, rating_rp: 98, rating_jd: 99, rating_ag: 97 },
+      tastingNotes: "Tasted from barrel: intense cassis and graphite.",
+      purchaseDate: "2025-11-04",
+      drinkBy: "2045",
+      drinkWindow: "2026-2045",
+      disposition: "H",
+      barcode: "00328294012345",
+      tags: ["Cellar Favorite", "Rhône Icon"],
+      notes: "Copy 1 personal comment: bought in Lyon",
+      hasImage: true,
+      aiEnrichedAt: null,
+    });
+    expect(storeCopy1.body.result.structuredContent.imageUrl).toMatch(
+      new RegExp(`^/api/v1/wines/${copy1Id}/image\\?v=`)
+    );
+    expect(storeCopy1.body.result.structuredContent.imageUrl).not.toContain("data:image/");
+
+    // Copy 2: stored with different cost, position, and private comment (and personal userRating set)
+    const storeCopy2 = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_store_bottle",
+      arguments: {
+        name: "Hermitage La Chapelle",
+        winery: "Paul Jaboulet Aîné",
+        vintage: 2018,
+        type: "red",
+        region: "Northern Rhône",
+        country: "France",
+        grapeVariety: "Syrah",
+        price: 210,
+        retailPrice: 235,
+        notes: "Copy 2 personal comment: anniversary bottle",
+        drinkWindow: "2027-2048",
+        disposition: "H",
+        cabinetId: "sec_1",
+        row: 1,
+        col: 2,
+        allowDuplicateWine: true,
+      },
+    });
+    expect(storeCopy2.body.result.isError).toBeFalsy();
+    const copy2Id = storeCopy2.body.result.structuredContent.bottleId as string;
+    // Set personal userRating directly on Copy 2 to verify critic scores never touch or substitute it
+    state.wines.find((w) => w.id === copy2Id)!.userRating = 4.8;
+    const copy2InitialRead = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_bottles",
+      arguments: { bottleId: copy2Id },
+    });
+    const copy2UpdatedAt1 = copy2InitialRead.body.result.structuredContent.bottle.updatedAt as string;
+
+    // Patch Copy 2 with rich metadata + local photo (imageBase64), omitting notes/price/retailPrice/drinkWindow/disposition
+    const patchCopy2 = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: {
+        bottleId: copy2Id,
+        description: "Structured Northern Rhône Syrah with violet, pepper, and dark plum.",
+        foodPairings: "Braised beef cheeks, roast duck",
+        alcohol: "14.5%",
+        aiRatings: { rating_ws: 95, rating_rp: 98 },
+        tastingNotes: "Decanted 2h on bottle opening night.",
+        purchaseDate: "2026-01-20",
+        drinkBy: "2045-12-31",
+        barcode: "0000123456789",
+        tags: ["Anniversary", "Hold Long"],
+        imageBase64: TINY_PNG_B64,
+        imageMimeType: "image/png",
+        expectedUpdatedAt: copy2UpdatedAt1,
+        expectedCurrentLocation: { cabinetId: "sec_1", row: 1, col: 2, depth: 0 },
+        idempotencyKey: "patch-chapelle-copy2-v1",
+      },
+    });
+    expect(patchCopy2.body.result.isError).toBeFalsy();
+    const copy2UpdatedAt2 = patchCopy2.body.result.structuredContent.updatedAt as string;
+    expect(copy2UpdatedAt2).not.toBe(copy2UpdatedAt1);
+
+    // Read both copies back via cellar_find_bottles
+    const readBoth = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_bottles",
+      arguments: { name: "Hermitage La Chapelle" },
+    });
+    expect(readBoth.body.result.structuredContent.bottles).toHaveLength(2);
+    const r1 = readBoth.body.result.structuredContent.bottles.find(
+      (b: { bottleId: string }) => b.bottleId === copy1Id
+    );
+    const r2 = readBoth.body.result.structuredContent.bottles.find(
+      (b: { bottleId: string }) => b.bottleId === copy2Id
+    );
+    // Copy 1 is completely untouched by Copy 2's patch
+    expect(r1).toMatchObject({
+      price: 185,
+      notes: "Copy 1 personal comment: bought in Lyon",
+      barcode: "00328294012345",
+      purchaseDate: "2025-11-04",
+      drinkBy: "2045",
+      tags: ["Cellar Favorite", "Rhône Icon"],
+      aiRatings: { rating_ws: 96, rating_rp: 98, rating_jd: 99, rating_ag: 97 },
+      aiEnrichedAt: null,
+    });
+    expect(r1.location).toMatchObject({ cabinetId: "sec_1", rowIndex: 1, position: 1 });
+    // Copy 2 kept omitted personal comments, userRating, prices, drinkWindow, disposition, and position
+    expect(r2).toMatchObject({
+      price: 210,
+      retailPrice: 235,
+      userRating: 4.8,
+      notes: "Copy 2 personal comment: anniversary bottle",
+      description: "Structured Northern Rhône Syrah with violet, pepper, and dark plum.",
+      foodPairings: "Braised beef cheeks, roast duck",
+      alcohol: "14.5%",
+      aiRatings: { rating_ws: 95, rating_rp: 98 },
+      tastingNotes: "Decanted 2h on bottle opening night.",
+      purchaseDate: "2026-01-20",
+      drinkBy: "2045-12-31",
+      drinkWindow: "2027-2048",
+      disposition: "H",
+      barcode: "0000123456789",
+      tags: ["Anniversary", "Hold Long"],
+      hasImage: true,
+      aiEnrichedAt: null,
+    });
+    expect(r2.imageUrl).toMatch(new RegExp(`^/api/v1/wines/${copy2Id}/image\\?v=`));
+    expect(r2.imageUrl).not.toContain("data:image/");
+    expect(r2.location).toMatchObject({ cabinetId: "sec_1", rowIndex: 1, position: 3 });
+    expect(state.history).toHaveLength(0);
+
+    // 3. Idempotent retry replays without duplicating or appending text
+    const wineCountBeforeRetry = state.wines.length;
+    const retryCopy2 = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: {
+        bottleId: copy2Id,
+        description: "Structured Northern Rhône Syrah with violet, pepper, and dark plum.",
+        foodPairings: "Braised beef cheeks, roast duck",
+        alcohol: "14.5%",
+        aiRatings: { rating_ws: 95, rating_rp: 98 },
+        tastingNotes: "Decanted 2h on bottle opening night.",
+        purchaseDate: "2026-01-20",
+        drinkBy: "2045-12-31",
+        barcode: "0000123456789",
+        tags: ["Anniversary", "Hold Long"],
+        imageBase64: TINY_PNG_B64,
+        imageMimeType: "image/png",
+        expectedUpdatedAt: copy2UpdatedAt1,
+        expectedCurrentLocation: { cabinetId: "sec_1", row: 1, col: 2, depth: 0 },
+        idempotencyKey: "patch-chapelle-copy2-v1",
+      },
+    });
+    expect(retryCopy2.body.result.isError).toBeFalsy();
+    expect(retryCopy2.body.result.structuredContent.replayed).toBe(true);
+    expect(state.wines).toHaveLength(wineCountBeforeRetry);
+    expect(state.wines.find((w) => w.id === copy2Id)?.notes).toBe(
+      "Copy 2 personal comment: anniversary bottle"
+    );
+
+    // 4. Photo-only change updates image ref while preserving every other field
+    const imageRefBefore = r2.imageUrl as string;
+    const photoOnly = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: {
+        bottleId: copy2Id,
+        imageDataUrl: BLUE_PNG_DATA_URL,
+        expectedUpdatedAt: copy2UpdatedAt2,
+      },
+    });
+    expect(photoOnly.body.result.isError).toBeFalsy();
+    expect(photoOnly.body.result.structuredContent.changedFields).toEqual(["imageUrl"]);
+    expect(photoOnly.body.result.structuredContent.bottle.imageUrl).not.toBe(imageRefBefore);
+    expect(photoOnly.body.result.structuredContent.bottle.notes).toBe(
+      "Copy 2 personal comment: anniversary bottle"
+    );
+    expect(photoOnly.body.result.structuredContent.bottle.tastingNotes).toBe(
+      "Decanted 2h on bottle opening night."
+    );
+    expect(state.history).toHaveLength(0);
+
+    // 5. Single critic score correction & single-key clear preserve other scores and never touch userRating
+    const fixOneScore = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: {
+        bottleId: copy2Id,
+        aiRatings: { rating_rp: 99, rating_ag: 97 },
+      },
+    });
+    expect(fixOneScore.body.result.isError).toBeFalsy();
+    expect(fixOneScore.body.result.structuredContent.bottle.aiRatings).toEqual({
+      rating_ws: 95,
+      rating_rp: 99,
+      rating_ag: 97,
+    });
+    expect(fixOneScore.body.result.structuredContent.bottle.userRating).toBe(4.8);
+
+    const clearOneScore = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: {
+        bottleId: copy2Id,
+        aiRatings: { rating_ws: null },
+      },
+    });
+    expect(clearOneScore.body.result.isError).toBeFalsy();
+    expect(clearOneScore.body.result.structuredContent.bottle.aiRatings).toEqual({
+      rating_rp: 99,
+      rating_ag: 97,
+    });
+    expect(clearOneScore.body.result.structuredContent.bottle.userRating).toBe(4.8);
+
+    // 6. Existing aiEnrichedAt is exposed and preserved on unrelated manual edits
+    const enrichedTs = new Date("2026-02-01T08:00:00.000Z");
+    state.wines.find((w) => w.id === copy1Id)!.aiEnrichedAt = enrichedTs;
+    const partialEditEnriched = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: { bottleId: copy1Id, alcohol: "14.2%" },
+    });
+    expect(partialEditEnriched.body.result.isError).toBeFalsy();
+    expect(partialEditEnriched.body.result.structuredContent.bottle.aiEnrichedAt).toBe(
+      "2026-02-01T08:00:00.000Z"
+    );
+
+    // 7. Explicit clearing vs omission (including tags replace/clear, drinkBy distinct from drinkWindow/disposition)
+    const replaceTags = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: { bottleId: copy2Id, tags: ["Replaced Tag"] },
+    });
+    expect(replaceTags.body.result.structuredContent.bottle.tags).toEqual(["Replaced Tag"]);
+
+    const explicitClear = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: {
+        bottleId: copy2Id,
+        description: "",
+        foodPairings: null,
+        alcohol: null,
+        aiRatings: null,
+        tastingNotes: null,
+        purchaseDate: null,
+        drinkBy: null,
+        barcode: null,
+        tags: [],
+        imageUrl: null,
+      },
+    });
+    expect(explicitClear.body.result.isError).toBeFalsy();
+    expect(explicitClear.body.result.structuredContent.bottle).toMatchObject({
+      description: "",
+      foodPairings: "",
+      alcohol: "",
+      aiRatings: null,
+      tastingNotes: null,
+      purchaseDate: "",
+      drinkBy: "",
+      barcode: "",
+      tags: [],
+      hasImage: false,
+      imageUrl: "",
+      // Omitted fields remain intact:
+      notes: "Copy 2 personal comment: anniversary bottle",
+      drinkWindow: "2027-2048",
+      disposition: "H",
+      price: 210,
+      retailPrice: 235,
+      userRating: 4.8,
+    });
+
+    // 8. Read-only denial, cross-user isolation, stale edit, and malformed inputs fail atomically with ZERO partial writes
+    const roDenied = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: { bottleId: copy1Id, description: "Denied" },
+    });
+    expect(roDenied.body.result.isError).toBe(true);
+    expect(roDenied.body.result.structuredContent.code).toBe("PERMISSION_DENIED");
+
+    const otherUserDenied = await rpc("cd_mcp_u2", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: { bottleId: copy1Id, description: "Wrong owner" },
+    });
+    expect(otherUserDenied.body.result.isError).toBe(true);
+    expect(otherUserDenied.body.result.structuredContent.code).toBe("NOT_FOUND");
+
+    const staleEdit = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: {
+        bottleId: copy2Id,
+        alcohol: "99%",
+        expectedUpdatedAt: copy2UpdatedAt1,
+      },
+    });
+    expect(staleEdit.body.result.isError).toBe(true);
+    expect(staleEdit.body.result.structuredContent.code).toBe("STALE_STATE");
+    expect(state.wines.find((w) => w.id === copy2Id)?.alcohol).toBe("");
+
+    // Malformed payloads alongside valid edits must reject atomically
+    const malformedPayloads: Array<Record<string, unknown>> = [
+      { bottleId: copy2Id, description: "Nope", imageUrl: "https://127.0.0.1/private.png" },
+      { bottleId: copy2Id, description: "Nope", imageDataUrl: "data:image/svg+xml;base64,PHN2Zy8+" },
+      { bottleId: copy2Id, description: "Nope", purchaseDate: "2026-02-30" },
+      { bottleId: copy2Id, description: "Nope", purchaseDate: "2026-03-15T00:00:00Z" },
+      { bottleId: copy2Id, description: "Nope", drinkBy: "2026-2032" },
+      { bottleId: copy2Id, description: "Nope", aiRatings: { rating_ws: 4.5 } },
+      { bottleId: copy2Id, description: "Nope", aiRatings: { rating_rp: 105 } },
+      { bottleId: copy2Id, description: "Nope", aiRatings: { rating_custom: 95 } },
+      { bottleId: copy2Id, description: "Nope", aiRatings: {} },
+      { bottleId: copy2Id, description: "Nope", barcode: 12345 },
+      { bottleId: copy2Id, description: "Nope", tags: [""] },
+      { bottleId: copy2Id, description: "Nope", aiEnrichedAt: "2026-03-01T00:00:00Z" },
+    ];
+    for (const badArgs of malformedPayloads) {
+      const badRes = await rpc("cd_mcp_inv", "tools/call", {
+        name: "cellar_update_bottle",
+        arguments: badArgs,
+      });
+      expect(badRes.body.result.isError).toBe(true);
+      expect(state.wines.find((w) => w.id === copy2Id)?.description).toBe("");
+    }
+
+    // Malformed cellar_store_bottle inputs also fail atomically without creating any bottle
+    const countBeforeBadStore = state.wines.length;
+    for (const badStore of [
+      { name: "Bad Date Wine", purchaseDate: "2026-02-30" },
+      { name: "Bad DrinkBy Wine", drinkBy: "2026-2032" },
+      { name: "Bad Score Wine", aiRatings: { rating_ws: 4.2 } },
+      { name: "Bad Tags Wine", tags: ["ok", ""] },
+      { name: "Bad Barcode Wine", barcode: 123456 },
+      { name: "Bad Image Wine", imageDataUrl: "data:image/svg+xml;base64,PHN2Zy8+" },
+      { name: "Bad Unknown Wine", aiEnrichedAt: "2026-01-01T00:00:00Z" },
+    ]) {
+      const badStoreRes = await rpc("cd_mcp_inv", "tools/call", {
+        name: "cellar_store_bottle",
+        arguments: badStore,
+      });
+      expect(badStoreRes.body.result.isError).toBe(true);
+    }
+    expect(state.wines).toHaveLength(countBeforeBadStore);
+
+    // Unrelated edit preserves existing legacy structured tastingNotes and reads it back as free text
+    state.wines.find((w) => w.id === copy2Id)!.tastingNotes = {
+      aroma: "Blackberry and violet",
+      taste: "Velvety tannins",
+    };
+    const unrelatedEdit = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: { bottleId: copy2Id, alcohol: "14.4%" },
+    });
+    expect(unrelatedEdit.body.result.isError).toBeFalsy();
+    expect(unrelatedEdit.body.result.structuredContent.bottle.tastingNotes).toBe(
+      "Aroma: Blackberry and violet\nTaste: Velvety tannins"
+    );
+    expect(state.wines.find((w) => w.id === copy2Id)?.tastingNotes).toEqual({
+      aroma: "Blackberry and violet",
+      taste: "Velvety tannins",
+    });
+
+    // 9. Synthetic cleanup example: never auto-parse notes; in one guarded patch, populate dedicated fields & explicitly restore original notes
+    const messyNotes =
+      "Bought at estate with Mom\n[Assistant research] 14.5% ABV, RP 98, pairs with braised short ribs";
+    state.wines.find((w) => w.id === copy2Id)!.notes = messyNotes;
+    const beforeCleanup = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_bottles",
+      arguments: { bottleId: copy2Id },
+    });
+    const cleanupUpdatedAt1 = beforeCleanup.body.result.structuredContent.bottle.updatedAt as string;
+
+    // First verify setting dedicated fields WITHOUT notes leaves messyNotes completely untouched
+    const noAutoParse = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: {
+        bottleId: copy2Id,
+        alcohol: "14.5%",
+        expectedUpdatedAt: cleanupUpdatedAt1,
+      },
+    });
+    expect(noAutoParse.body.result.isError).toBeFalsy();
+    expect(noAutoParse.body.result.structuredContent.bottle.notes).toBe(messyNotes);
+    const cleanupUpdatedAt2 = noAutoParse.body.result.structuredContent.updatedAt as string;
+
+    // Now perform the guarded synthetic cleanup in ONE atomic patch
+    const cleanupPatch = await rpc("cd_mcp_inv", "tools/call", {
+      name: "cellar_update_bottle",
+      arguments: {
+        bottleId: copy2Id,
+        description: "Full-bodied Hermitage Syrah with blackberry, violet, and cracked pepper.",
+        foodPairings: "Braised short ribs, herb-crusted venison",
+        alcohol: "14.5%",
+        aiRatings: { rating_rp: 98, rating_ws: 96 },
+        drinkBy: "2045",
+        tags: ["Estate Visit", "Rhône"],
+        imageDataUrl: TINY_PNG_DATA_URL,
+        notes: "Bought at estate with Mom",
+        expectedUpdatedAt: cleanupUpdatedAt2,
+        expectedCurrentLocation: { cabinetId: "sec_1", row: 1, col: 2, depth: 0 },
+        idempotencyKey: "synthetic-cleanup-copy2",
+      },
+    });
+    expect(cleanupPatch.body.result.isError).toBeFalsy();
+
+    // Verify exact personal comment preservation and dedicated fields on readback
+    const afterCleanup = await rpc("cd_mcp_ro", "tools/call", {
+      name: "cellar_find_bottles",
+      arguments: { bottleId: copy2Id },
+    });
+    expect(afterCleanup.body.result.structuredContent.bottle).toMatchObject({
+      bottleId: copy2Id,
+      notes: "Bought at estate with Mom",
+      description: "Full-bodied Hermitage Syrah with blackberry, violet, and cracked pepper.",
+      foodPairings: "Braised short ribs, herb-crusted venison",
+      alcohol: "14.5%",
+      aiRatings: { rating_rp: 98, rating_ws: 96 },
+      drinkBy: "2045",
+      tags: ["Estate Visit", "Rhône"],
+      hasImage: true,
+      aiEnrichedAt: null,
+    });
+    expect(afterCleanup.body.result.structuredContent.bottle.location).toMatchObject({
+      cabinetId: "sec_1",
+      rowIndex: 1,
+      position: 3,
+    });
+    expect(state.history).toHaveLength(0);
   });
 });
