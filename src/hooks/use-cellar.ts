@@ -20,6 +20,7 @@ import {
 } from "@/lib/data";
 import { useAuth } from "@/components/auth-provider";
 import {
+  allocateBulkColumn,
   collectAllTags,
   collectLocations,
   filterUnfiledWines,
@@ -822,17 +823,12 @@ export function useCellar() {
     async (wineId: string) => {
       if (!bulkZoneView || bulkZoneView.cabinetId.startsWith("__new_")) return;
       const existingInZone = wines.filter(
-        (w) => w.cabinetId === bulkZoneView.cabinetId && w.row === bulkZoneView.rowIndex
+        (w) =>
+          w.cabinetId === bulkZoneView.cabinetId &&
+          w.row === bulkZoneView.rowIndex
       );
-      if (existingInZone.length >= bulkZoneView.storageRow.capacity) return;
-      const usedCols = new Set(existingInZone.map((w) => w.col ?? 0));
-      const boxes = bulkZoneView.storageRow.boxes;
-      const hasBoxes = boxes && boxes.length > 0;
-      const totalBoxCap = hasBoxes
-        ? boxes.reduce((s, b) => s + b, 0)
-        : 0;
-      let nextCol = totalBoxCap;
-      while (usedCols.has(nextCol)) nextCol++;
+      const nextCol = allocateBulkColumn(bulkZoneView.storageRow, existingInZone);
+      if (nextCol === null) return;
       const placement = {
         cabinetId: bulkZoneView.cabinetId,
         row: bulkZoneView.rowIndex,
@@ -869,6 +865,7 @@ export function useCellar() {
     setDraftLayoutMode,
     draftZones,
     setDraftZones,
+    snapshotWines,
     initDrafts,
     updateDraft,
     addDraft,
@@ -899,10 +896,14 @@ export function useCellar() {
   const handleEnterEditMode = useCallback(
     async (sectionId?: string) => {
       if (moveMode) setMoveMode(false);
-      const [freshCabinets, freshWalls] = await Promise.all([
+      const { invalidateReadCache } = await import("@/lib/data");
+      invalidateReadCache();
+      const [freshWines, freshCabinets, freshWalls] = await Promise.all([
+        fetchWines(userId),
         fetchCabinets(userId),
         fetchWalls(userId),
       ]);
+      setWines(freshWines);
       setCabinets(freshCabinets);
       setWalls(freshWalls);
       const currentWall = selectedWallId
@@ -911,13 +912,13 @@ export function useCellar() {
       const freshWallCabs = selectedWallId
         ? freshCabinets.filter((c) => c.wallId === selectedWallId)
         : freshCabinets;
-      initDrafts(freshWallCabs, currentWall);
+      initDrafts(freshWallCabs, currentWall, freshWines);
       setEditMode(true);
       if (sectionId) {
         selectSection(sectionId);
       }
     },
-    [userId, moveMode, selectedWallId, setCabinets, setWalls, initDrafts, setEditMode, selectSection]
+    [userId, moveMode, selectedWallId, setWines, setCabinets, setWalls, initDrafts, setEditMode, selectSection]
   );
 
   const handleSaveEditMode = useCallback(async () => {
@@ -936,9 +937,20 @@ export function useCellar() {
 
       const changes = buildChanges(wallCabinets, selectedWallId);
 
+      if (
+        !wallChanged &&
+        changes.deleted.length === 0 &&
+        changes.updated.length === 0 &&
+        changes.created.length === 0
+      ) {
+        setEditMode(false);
+        return;
+      }
+
       // Attach exact confirmed displaced wine IDs per updated section and
-      // confirmed occupant IDs per deleted section so newly placed stock
-      // cannot be silently unfiled by a stale resize/delete (#9, #15, #20).
+      // confirmed occupant IDs per deleted section from the frozen edit-session
+      // snapshot (NEVER live wines), so a conflict + refresh retry cannot
+      // silently absorb newly placed bottles without renewed confirmation.
       const draftById = new Map(draftSections.map((d) => [d.id, d]));
       const cabById = new Map(wallCabinets.map((c) => [c.id, c]));
 
@@ -957,7 +969,7 @@ export function useCellar() {
           deleted: changes.deleted.map((id) => ({
             id,
             expectedRevision: cabById.get(id)?.revision,
-            expectedOccupantIds: wines
+            expectedOccupantIds: snapshotWines
               .filter((w) => w.cabinetId === id)
               .map((w) => w.id),
           })),
@@ -966,7 +978,7 @@ export function useCellar() {
             return {
               ...u,
               expectedDisplacedWineIds: draft
-                ? findOutOfBoundsWineIds(draft, wines)
+                ? findOutOfBoundsWineIds(draft, snapshotWines)
                 : [],
             };
           }),
@@ -990,7 +1002,30 @@ export function useCellar() {
           ? err.message
           : "Failed to save layout changes. Reload and try again."
       );
-      void refreshData();
+      try {
+        const { invalidateReadCache } = await import("@/lib/data");
+        invalidateReadCache();
+        const [freshWines, freshCabinets, freshWalls] = await Promise.all([
+          fetchWines(userId),
+          fetchCabinets(userId),
+          fetchWalls(userId),
+        ]);
+        setWines(freshWines);
+        setCabinets(freshCabinets);
+        setWalls(freshWalls);
+        const currentWall = selectedWallId
+          ? freshWalls.find((w) => w.id === selectedWallId) ?? null
+          : freshWalls[0] ?? null;
+        const freshWallCabs = selectedWallId
+          ? freshCabinets.filter((c) => c.wallId === selectedWallId)
+          : freshCabinets;
+        // Invalidate the stale draft against fresh server state so newly placed
+        // stock is visible and requires explicit renewed confirmation.
+        initDrafts(freshWallCabs, currentWall, freshWines);
+      } catch {
+        // Keep the frozen snapshotWines intact if reload fails so retrying still
+        // cannot authorize unfiling unconfirmed bottles.
+      }
     } finally {
       setSaving(false);
     }
@@ -1001,10 +1036,10 @@ export function useCellar() {
     draftZones,
     wallCabinets,
     draftSections,
-    wines,
+    snapshotWines,
     userId,
     buildChanges,
-    refreshData,
+    initDrafts,
     setWines,
     setCabinets,
     setWalls,

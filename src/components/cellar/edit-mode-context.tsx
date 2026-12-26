@@ -7,7 +7,7 @@ import {
   useCallback,
   type ReactNode,
 } from "react";
-import type { Cabinet, StorageRow, RowSize, RowConfig, Wall, WallLayoutMode, WallZone } from "@/types/wine";
+import type { Cabinet, StorageRow, RowSize, RowConfig, Wall, WallLayoutMode, WallZone, Wine } from "@/types/wine";
 import { normalizeWallZones } from "@/lib/cellar/layout";
 import {
   buildSectionChanges,
@@ -42,7 +42,8 @@ interface EditModeContextValue {
   setDraftLayoutMode: (mode: WallLayoutMode) => void;
   draftZones: WallZone[];
   setDraftZones: React.Dispatch<React.SetStateAction<WallZone[]>>;
-  initDrafts: (cabinets: Cabinet[], wall?: Wall | null) => void;
+  snapshotWines: Wine[];
+  initDrafts: (cabinets: Cabinet[], wall?: Wall | null, winesSnapshot?: Wine[]) => void;
   updateDraft: (id: string, updates: Partial<DraftSection>) => void;
   addDraft: (section: DraftSection) => void;
   removeDraft: (id: string) => void;
@@ -77,36 +78,41 @@ export function EditModeProvider({ children }: { children: ReactNode }) {
   const [draftLayoutMode, setDraftLayoutMode] = useState<WallLayoutMode>("grid");
   const [draftZones, setDraftZones] = useState<WallZone[]>([]);
   const [deletedIds, setDeletedIds] = useState<string[]>([]);
+  const [snapshotWines, setSnapshotWines] = useState<Wine[]>([]);
 
   const selectSection = useCallback((id: string | null) => {
     setSelectedSectionId((prev) => (prev === id ? null : id));
   }, []);
 
-  const initDrafts = useCallback((cabinets: Cabinet[], wall?: Wall | null) => {
-    setDraftSections(
-      cabinets
-        .slice()
-        .sort((a, b) => a.sortOrder - b.sortOrder)
-        .map((c) => ({
-          id: c.id,
-          name: c.name,
-          rows: c.rows,
-          cols: c.cols,
-          depth: c.depth,
-          storageRows: c.storageRows,
-          rowSizes: c.rowSizes ?? [],
-          rowConfigs: c.rowConfigs ?? [],
-          zoneId: c.zoneId ?? null,
-          sortOrder: c.sortOrder,
-          revision: c.revision,
-          isNew: false,
-        }))
-    );
-    setDraftLayoutMode(wall?.layoutMode === "vertical" ? "vertical" : "grid");
-    setDraftZones(normalizeWallZones(wall?.zones));
-    setDeletedIds([]);
-    setSelectedSectionId(null);
-  }, []);
+  const initDrafts = useCallback(
+    (cabinets: Cabinet[], wall?: Wall | null, winesSnapshot?: Wine[]) => {
+      setDraftSections(
+        cabinets
+          .slice()
+          .sort((a, b) => a.sortOrder - b.sortOrder)
+          .map((c) => ({
+            id: c.id,
+            name: c.name,
+            rows: c.rows,
+            cols: c.cols,
+            depth: c.depth,
+            storageRows: c.storageRows,
+            rowSizes: c.rowSizes ?? [],
+            rowConfigs: c.rowConfigs ?? [],
+            zoneId: c.zoneId ?? null,
+            sortOrder: c.sortOrder,
+            revision: c.revision,
+            isNew: false,
+          }))
+      );
+      setDraftLayoutMode(wall?.layoutMode === "vertical" ? "vertical" : "grid");
+      setDraftZones(normalizeWallZones(wall?.zones));
+      setDeletedIds([]);
+      setSnapshotWines(winesSnapshot ? winesSnapshot.slice() : []);
+      setSelectedSectionId(null);
+    },
+    []
+  );
 
   const updateDraft = useCallback(
     (id: string, updates: Partial<DraftSection>) => {
@@ -257,6 +263,7 @@ export function EditModeProvider({ children }: { children: ReactNode }) {
         setDraftLayoutMode,
         draftZones,
         setDraftZones,
+        snapshotWines,
         initDrafts,
         updateDraft,
         addDraft,

@@ -31,44 +31,74 @@ PRISMA="node ./.prisma-cli/node_modules/prisma/build/index.js"
 #
 # NOTE: --accept-data-loss is deliberately NOT passed. If a push would drop
 # data, this fails loudly instead of destroying the user's cellar.
-echo "==> Syncing database schema..."
+echo "==> Running read-only preflight and syncing database schema..."
 attempt=0
 max=30
 while :; do
-  # Clean any pre-existing orphaned ApiIdempotencyKey rows before adding/verifying
-  # the ON DELETE CASCADE foreign key to User (no-op on fresh databases).
-  node -e '
+  # Read-only preflight: detect orphaned ApiIdempotencyKey rows before schema
+  # sync enforces the ON DELETE CASCADE foreign key to User.
+  # Never deletes rows automatically; exits 42 immediately if orphans exist.
+  preflight_rc=0
+  preflight_out=$(node -e '
     const { Client } = require("pg");
     (async () => {
       const c = new Client({ connectionString: process.env.DATABASE_URL });
-      await c.connect();
+      let connected = false;
       try {
-        const reg = await c.query("SELECT to_regclass($1) AS k, to_regclass($2) AS u", [
-          "public.\"ApiIdempotencyKey\"",
-          "public.\"User\"",
-        ]);
+        await c.connect();
+        connected = true;
+        const reg = await c.query(
+          "SELECT to_regclass($1) AS k, to_regclass($2) AS u",
+          ["public.\"ApiIdempotencyKey\"", "public.\"User\""]
+        );
         if (reg.rows[0]?.k && reg.rows[0]?.u) {
           const res = await c.query(
-            "DELETE FROM \"ApiIdempotencyKey\" WHERE \"userId\" NOT IN (SELECT id FROM \"User\")"
+            "SELECT COUNT(*)::int AS count FROM \"ApiIdempotencyKey\" WHERE \"userId\" NOT IN (SELECT id FROM \"User\")"
           );
-          if (res.rowCount > 0) {
-            console.log(`==> Removed ${res.rowCount} orphaned ApiIdempotencyKey row(s) before schema sync`);
+          const orphans = res.rows[0]?.count ?? 0;
+          if (orphans > 0) {
+            console.error(
+              `FATAL: Found ${orphans} orphaned ApiIdempotencyKey record(s) whose userId does not exist in "User".`
+            );
+            console.error(
+              "       Startup halted without modifying any data so ON DELETE CASCADE is not applied over unreviewed orphans."
+            );
+            console.error(
+              "       Follow the explicitly authorized cleanup procedure in SELF-HOSTING.md"
+            );
+            console.error(
+              "       (\"Upgrading: orphaned ApiIdempotencyKey cleanup\"), then restart the container."
+            );
+            process.exit(42);
           }
         }
       } finally {
-        await c.end();
+        if (connected) await c.end();
       }
-    })().catch(() => {});
-  '
+    })().catch((err) => {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    });
+  ' 2>&1) || preflight_rc=$?
+
+  if [ "$preflight_rc" -eq 42 ]; then
+    echo "$preflight_out" >&2
+    exit 1
+  fi
+
   # Prisma 7 notes:
   #   * --skip-generate was removed (the client is already generated into
   #     the bundle at build time, so there is nothing to skip).
   #   * the datasource URL normally comes from prisma.config.ts. Passing
   #     --url instead means the runtime image needs neither that file nor
   #     its dotenv dependency.
-  if out=$($PRISMA db push --schema=./prisma/schema.prisma --url="$DATABASE_URL" 2>&1); then
-    echo "$out"
-    break
+  if [ "$preflight_rc" -eq 0 ]; then
+    if out=$($PRISMA db push --schema=./prisma/schema.prisma --url="$DATABASE_URL" 2>&1); then
+      echo "$out"
+      break
+    fi
+  else
+    out="$preflight_out"
   fi
   attempt=$((attempt + 1))
   if [ "$attempt" -ge "$max" ]; then

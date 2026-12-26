@@ -251,6 +251,19 @@ export async function checkSlotPlacementAvailable(
   }
 
   if (sr) {
+    const boxes = Array.isArray(sr.boxes) ? sr.boxes : [];
+    const totalBoxCap = boxes.reduce((sum, b) => sum + b, 0);
+    // Reject out-of-range columns on case-only bulk bins so bottles can never
+    // be placed outside the visible case capacity.
+    if (totalBoxCap > 0 && sr.capacity <= totalBoxCap && col != null) {
+      if (col < 0 || col >= totalBoxCap) {
+        return {
+          ok: false,
+          code: "OUT_OF_BOUNDS",
+          error: `Bulk bin '${sr.name}' only has case slots (0–${totalBoxCap - 1}); column ${col} is outside case capacity.`,
+        };
+      }
+    }
     if (typeof tx.wine.count === "function") {
       const used = await tx.wine.count({
         where: {

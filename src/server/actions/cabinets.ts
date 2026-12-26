@@ -82,6 +82,37 @@ export async function getCabinet(
   return cabinet ? mapPrismaCabinet(cabinet) : null;
 }
 
+/**
+ * Reject converting any occupied bulk row to numbered slots inside a locked
+ * transaction so multiple bulk bottles (often sharing col=0, depth=0) can never
+ * become double-booked in a single numbered slot or hidden on a slot row.
+ */
+async function assertNoOccupiedBulkToSlotConversion(
+  tx: { wine: { findMany?: typeof prisma.wine.findMany } },
+  userId: string,
+  cabinetId: string,
+  existingStorageRows: StorageRow[],
+  nextStorageRows: StorageRow[],
+  newRows: number
+): Promise<void> {
+  const nextBulkRows = new Set(nextStorageRows.map((sr) => sr.row));
+  const convertedRows = existingStorageRows
+    .map((sr) => sr.row)
+    .filter((r) => r >= 0 && r < newRows && !nextBulkRows.has(r));
+  if (convertedRows.length === 0 || typeof tx.wine.findMany !== "function") {
+    return;
+  }
+  const occupants = await tx.wine.findMany({
+    where: { cabinetId, userId, row: { in: convertedRows } },
+    select: { id: true },
+  });
+  if (occupants.length > 0) {
+    throw new Error(
+      `Cannot convert occupied bulk row to numbered slots: move or unfile the ${occupants.length} bottle${occupants.length === 1 ? "" : "s"} in bulk storage first.`
+    );
+  }
+}
+
 export interface UpdateCabinetInput extends Partial<Omit<AddCabinetInput, "userId">> {
   expectedRevision?: number;
   /** Exact wine IDs the owner confirmed would be unassigned by a shrink/edit.
@@ -194,6 +225,16 @@ export async function updateCabinet(
           );
         }
       }
+
+      // Reject converting any occupied bulk row to numbered slots (Issue 1A)
+      await assertNoOccupiedBulkToSlotConversion(
+        tx,
+        uid,
+        cabinetId,
+        existingStorageRows,
+        nextStorageRows,
+        newRows
+      );
 
       if (orConditions.length > 0) {
         // Under the cabinet lock, verify whether any NEWLY placed bottle would
@@ -468,6 +509,16 @@ export async function saveWallLayoutEdits(
       const nextStorageRows =
         data.storageRows !== undefined ? data.storageRows : existingStorageRows;
       const nextBulkRowSet = new Set(nextStorageRows.map((sr) => sr.row));
+
+      // Reject converting any occupied bulk row to numbered slots (Issue 1A)
+      await assertNoOccupiedBulkToSlotConversion(
+        tx,
+        uid,
+        cabId,
+        existingStorageRows,
+        nextStorageRows,
+        newRows
+      );
 
       const orConditions: Array<Record<string, unknown>> = [];
       if (newRows < existing.rows) {

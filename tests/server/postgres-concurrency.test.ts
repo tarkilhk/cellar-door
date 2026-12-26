@@ -305,4 +305,90 @@ describeLive("Real PostgreSQL concurrency, atomicity, fit, and validation probes
     });
     expect(countInSlot).toBe(1);
   });
+
+  it("Issue 1A: rejects converting an occupied bulk row to numbered slots (updateCabinet & saveWallLayoutEdits)", async () => {
+    const { updateCabinet, saveWallLayoutEdits } = await import("@/server/actions/cabinets");
+
+    const wall = await prisma.wall.create({ data: { userId, name: "Bulk Convert Wall" } });
+    const cab = await prisma.cabinet.create({
+      data: {
+        userId,
+        wallId: wall.id,
+        name: "Bulk Rack",
+        rows: 2,
+        cols: 4,
+        depth: 1,
+        storageRows: [{ row: 0, name: "Bottom Bin", type: "bulk", capacity: 12 }],
+      },
+    });
+
+    // Two bottles stored in bulk row 0, both at col=0, depth=0
+    await prisma.wine.create({
+      data: { userId, cabinetId: cab.id, name: "Bulk A", row: 0, col: 0, depth: 0 },
+    });
+    await prisma.wine.create({
+      data: { userId, cabinetId: cab.id, name: "Bulk B", row: 0, col: 0, depth: 0 },
+    });
+
+    // Attempting to convert occupied bulk row 0 -> numbered slots via updateCabinet must reject
+    await expect(
+      updateCabinet(userId, cab.id, { storageRows: [], expectedRevision: cab.revision })
+    ).rejects.toThrow(/bulk/i);
+
+    // Same via saveWallLayoutEdits must reject
+    await expect(
+      saveWallLayoutEdits(userId, wall.id, {
+        updated: [
+          {
+            id: cab.id,
+            storageRows: [],
+            expectedRevision: cab.revision,
+            expectedDisplacedWineIds: [],
+          },
+        ],
+      })
+    ).rejects.toThrow(/bulk/i);
+
+    // Cabinet still has row 0 as bulk, and both bottles remain untouched
+    const afterCab = await prisma.cabinet.findUnique({ where: { id: cab.id } });
+    expect(Array.isArray(afterCab?.storageRows) && (afterCab!.storageRows as unknown[]).length).toBe(1);
+    const afterCount = await prisma.wine.count({ where: { userId, cabinetId: cab.id, row: 0 } });
+    expect(afterCount).toBe(2);
+  });
+
+  it("Issue 1B: rejects out-of-capacity col in a case-only bulk bin and accepts valid case slots", async () => {
+    const { updateWine } = await import("@/server/actions/wines");
+
+    const wall = await prisma.wall.create({ data: { userId, name: "Case Bulk Wall" } });
+    const cab = await prisma.cabinet.create({
+      data: {
+        userId,
+        wallId: wall.id,
+        name: "Case-Only Rack",
+        rows: 1,
+        cols: 4,
+        depth: 1,
+        storageRows: [{ row: 0, name: "6-Pack Case", type: "bulk", capacity: 6, boxes: [6] }],
+      },
+    });
+    const bottle = await prisma.wine.create({
+      data: { userId, name: "Case Bottle" },
+    });
+
+    // Placing at col=6 (outside 0..5 case capacity) must be rejected server-side
+    await expect(
+      updateWine(userId, bottle.id, { cabinetId: cab.id, row: 0, col: 6, depth: 0 })
+    ).rejects.toThrow(/outside case capacity/i);
+
+    // Placing at col=0 (inside 0..5 case capacity) succeeds
+    const moved = await updateWine(userId, bottle.id, {
+      cabinetId: cab.id,
+      row: 0,
+      col: 0,
+      depth: 0,
+    });
+    expect(moved.cabinetId).toBe(cab.id);
+    expect(moved.row).toBe(0);
+    expect(moved.col).toBe(0);
+  });
 });

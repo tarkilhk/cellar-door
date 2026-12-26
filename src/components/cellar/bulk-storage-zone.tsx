@@ -382,8 +382,8 @@ export function BulkStorageZone({
         </div>
       )}
 
-      {/* Loose bottles area */}
-      {(looseCapacity > 0 || !hasBoxes) && (
+      {/* Loose bottles area (also render if any loose bottle exists so none is ever hidden) */}
+      {(looseCapacity > 0 || !hasBoxes || looseWines.length > 0) && (
         <div
           ref={looseDropRef as React.RefObject<HTMLDivElement>}
           className={cn(

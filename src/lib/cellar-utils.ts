@@ -78,6 +78,44 @@ export function calcDraftCapacity(
   return calcCabinetCapacity(draft);
 }
 
+/** Allocate a valid, visible column inside a bulk/case StorageRow.
+ *  - Case-only bins (boxes defined and capacity <= totalBoxCap): allocates
+ *    strictly within 0..totalBoxCap-1 so bottles always render inside a case.
+ *  - Loose/mixed bins: allocates within totalBoxCap..capacity-1 first, falling
+ *    back to any open case slot if loose space is full.
+ *  Returns null if the bin has no valid open position. */
+export function allocateBulkColumn(
+  storageRow: StorageRow,
+  existingWinesInRow: Array<{ col: number | null }>
+): number | null {
+  if (existingWinesInRow.length >= storageRow.capacity) return null;
+  const boxes = storageRow.boxes ?? [];
+  const totalBoxCap = boxes.reduce((sum, b) => sum + b, 0);
+  const looseCap = storageRow.capacity - totalBoxCap;
+  const usedCols = new Set(
+    existingWinesInRow
+      .map((w) => w.col)
+      .filter((c): c is number => c !== null && c !== undefined)
+  );
+
+  // Case-only bulk bin: only columns inside [0, totalBoxCap) are visible in cases.
+  if (totalBoxCap > 0 && looseCap <= 0) {
+    for (let c = 0; c < totalBoxCap; c++) {
+      if (!usedCols.has(c)) return c;
+    }
+    return null;
+  }
+
+  // Mixed or loose-only bin: prefer loose area [totalBoxCap, capacity), then any open case slot.
+  for (let c = totalBoxCap; c < storageRow.capacity; c++) {
+    if (!usedCols.has(c)) return c;
+  }
+  for (let c = 0; c < totalBoxCap; c++) {
+    if (!usedCols.has(c)) return c;
+  }
+  return null;
+}
+
 /** Return IDs of wines in a draft section that fall outside the new bounds
  *  (including bulk bottles with col=null when their row is removed — #9/#15). */
 export function findOutOfBoundsWineIds(
@@ -92,7 +130,7 @@ export function findOutOfBoundsWineIds(
       if (w.row === null) return false;
       if (w.row >= draft.rows) return true;
       if (storageRowIndicesSet.has(w.row)) return false;
-      if (w.col === null) return false;
+      if (w.col === null) return true;
       const rowCols = getRowCols({ cols: draft.cols, rowConfigs: draft.rowConfigs }, w.row);
       const rowDepth = getRowDepth({ depth: draft.depth ?? 1, rowConfigs: draft.rowConfigs }, w.row);
       return w.col >= rowCols || (w.depth ?? 0) >= rowDepth;

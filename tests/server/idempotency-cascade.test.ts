@@ -20,6 +20,17 @@ describe("ApiIdempotencyKey user cascade and orphan handling", () => {
     expect(schema).toContain("apiIdempotencyKeys  ApiIdempotencyKey[]");
   });
 
+  it("Issue 3: docker-entrypoint.sh uses a read-only orphan preflight and never deletes rows automatically", () => {
+    const entrypoint = readFileSync(
+      resolve(process.cwd(), "docker-entrypoint.sh"),
+      "utf8"
+    );
+    expect(entrypoint).not.toMatch(/DELETE\s+FROM\s+\\"ApiIdempotencyKey\\"/i);
+    expect(entrypoint).not.toMatch(/DELETE\s+FROM\s+"ApiIdempotencyKey"/i);
+    expect(entrypoint).toMatch(/SELECT\s+COUNT/i);
+    expect(entrypoint).not.toMatch(/\.catch\(\(\)\s*=>\s*\{\}\)/);
+  });
+
   // Live disposable PostgreSQL integration test: runs when TEST_DATABASE_URL is set.
   const runLive = TEST_DB_URL ? it : it.skip;
 

@@ -63,7 +63,7 @@ import {
 } from "@/lib/cellar/layout";
 import type { BottleOrientation } from "@/types/wine";
 import { useWineData } from "@/contexts/wine-data-context";
-import { getWineStorageInfo } from "@/lib/cellar-utils";
+import { allocateBulkColumn, getWineStorageInfo } from "@/lib/cellar-utils";
 import { buildWineInput, buildWineUpdates } from "./bulk-enrich-utils";
 import type { WineDataInput } from "@/lib/ai/types";
 
@@ -928,23 +928,20 @@ function InlineEditForm({
         // Preserve the bottle's existing case/loose column on metadata edits (#13).
         resolvedCol = wine.col ?? 0;
       } else {
-        // Moving into a new bulk bin: place in first free loose slot after cases.
-        const boxes = bulkStorageRow?.boxes ?? [];
-        const totalBoxCap = boxes.reduce((sum, b) => sum + b, 0);
-        const usedCols = new Set(
-          cellarWines
-            .filter(
-              (w) =>
-                w.id !== wine.id &&
-                w.cabinetId === cabinetId &&
-                w.row === parsedRow &&
-                w.col != null
-            )
-            .map((w) => w.col!)
+        // Moving into a new bulk bin: allocate a valid visible slot (inside
+        // case bounds 0..totalBoxCap-1 for case-only bins, or loose area).
+        const existingInRow = cellarWines.filter(
+          (w) =>
+            w.id !== wine.id &&
+            w.cabinetId === cabinetId &&
+            w.row === parsedRow
         );
-        let nextCol = totalBoxCap;
-        while (usedCols.has(nextCol)) nextCol++;
-        resolvedCol = nextCol;
+        const allocated = allocateBulkColumn(bulkStorageRow!, existingInRow);
+        if (allocated === null) {
+          toast.error(`Bulk bin '${bulkStorageRow!.name}' is full.`);
+          return;
+        }
+        resolvedCol = allocated;
       }
     } else {
       resolvedCol = col !== "" ? parseInt(col, 10) : null;

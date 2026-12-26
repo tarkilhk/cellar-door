@@ -258,6 +258,44 @@ npm run build && npm start   # production
 
 ---
 
+## Upgrading: orphaned `ApiIdempotencyKey` cleanup
+
+`ApiIdempotencyKey.userId` enforces a foreign key to `User(id)` with
+`ON DELETE CASCADE` so deleting an account removes its saved API replay
+records. On startup, `docker-entrypoint.sh` runs a **read-only preflight** and
+never deletes rows automatically.
+
+If an existing database has orphaned `ApiIdempotencyKey` rows (records whose
+`userId` no longer exists in `"User"`), startup stops with the exact orphan
+count. To resolve it after explicit operator review and authorization:
+
+1. **Inspect the orphaned records (read-only):**
+
+   ```sql
+   SELECT COUNT(*) AS orphan_count
+   FROM "ApiIdempotencyKey"
+   WHERE "userId" NOT IN (SELECT id FROM "User");
+
+   SELECT id, "userId", key, method, path, "createdAt"
+   FROM "ApiIdempotencyKey"
+   WHERE "userId" NOT IN (SELECT id FROM "User");
+   ```
+
+2. **Back up if required** (e.g. `pg_dump` or `\copy` the rows above).
+3. **Run the explicitly authorized cleanup inside a transaction:**
+
+   ```sql
+   BEGIN;
+   DELETE FROM "ApiIdempotencyKey"
+   WHERE "userId" NOT IN (SELECT id FROM "User");
+   COMMIT;
+   ```
+
+4. **Verify `orphan_count = 0`**, then restart the container so `prisma db push`
+   applies the `ON DELETE CASCADE` constraint.
+
+---
+
 ## Mobile apps
 
 The repo includes a [Capacitor](https://capacitorjs.com) shell for iOS and
