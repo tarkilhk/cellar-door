@@ -9,6 +9,7 @@ import type { AIProvider } from "./provider";
 import type { AIConfigData, ProviderSlot } from "./config";
 import { GeminiProvider } from "./gemini";
 import { OpenAICompatibleProvider } from "./deepseek";
+import { OpenAIOAuthProvider } from "./openai-oauth-provider";
 import { MockAIProvider } from "./mock";
 import type {
   WineIdentification, AiTastingNotesResult, AiFoodPairingsResult,
@@ -20,12 +21,16 @@ import type {
   VintageStoryResult,
 } from "./types";
 
-function buildProvider(slot: ProviderSlot): AIProvider | null {
+function buildProvider(slot: ProviderSlot, hasOpenAIOAuth: boolean): AIProvider | null {
   if (!slot.provider || slot.provider === "mock") return null;
   if (slot.provider === "gemini") {
     const key = slot.apiKey || process.env.GEMINI_API_KEY;
     if (!key) return null;
     return new GeminiProvider(key);
+  }
+  if (slot.provider === "openai-oauth") {
+    if (!hasOpenAIOAuth) return null;
+    return new OpenAIOAuthProvider(slot.model);
   }
   if (slot.provider === "deepseek" || slot.provider === "alibaba" || slot.provider === "minimax") {
     if (!slot.apiKey) return null;
@@ -73,10 +78,15 @@ async function tryWithFailover<T>(
 }
 
 /** Whether a provider slot's model can handle image (vision) operations.
- *  Gemini is multimodal; Alibaba and MiniMax are configured with
- *  supportsVision=true (see buildProvider). Deepseek and others are text-only. */
+ *  Gemini is multimodal; Alibaba, MiniMax, and OpenAI OAuth are vision-capable.
+ *  Deepseek and others are text-only. */
 function isVisionCapableSlot(slot: ProviderSlot): boolean {
-  return slot.provider === "gemini" || slot.provider === "alibaba" || slot.provider === "minimax";
+  return (
+    slot.provider === "gemini" ||
+    slot.provider === "alibaba" ||
+    slot.provider === "minimax" ||
+    slot.provider === "openai-oauth"
+  );
 }
 
 /** Wrap a text-only provider's vision methods to throw a clear error */
@@ -105,24 +115,32 @@ export class ProviderRouter implements AIProvider {
    *  from the first Gemini slot in any position, else the env key. */
   private imageSearch: AIProvider | null;
 
-  constructor(config: AIConfigData) {
-    this.textPrimary = buildProvider(config.text);
-    this.textFailover = buildProvider(config.textFailover);
-    this.visionPrimary = buildProvider(config.vision);
-    this.visionFailover = buildProvider(config.visionFailover);
+  constructor(config: AIConfigData, options?: { hasOpenAIOAuth?: boolean }) {
+    const hasOpenAIOAuth = options?.hasOpenAIOAuth ?? true;
+    this.textPrimary = buildProvider(config.text, hasOpenAIOAuth);
+    this.textFailover = buildProvider(config.textFailover, hasOpenAIOAuth);
+    this.visionPrimary = buildProvider(config.vision, hasOpenAIOAuth);
+    this.visionFailover = buildProvider(config.visionFailover, hasOpenAIOAuth);
     // Labels for failover logs — which SLOT failed matters more than the class.
     this.textPrimaryLabel = config.text.provider || "text-primary";
     this.textFailoverLabel = config.textFailover.provider || "text-failover";
     this.visionPrimaryLabel = config.vision.provider || "vision-primary";
     this.visionFailoverLabel = config.visionFailover.provider || "vision-failover";
 
-    const geminiSlot = [config.vision, config.visionFailover, config.text, config.textFailover]
-      .find((s) => s.provider === "gemini" && (s.apiKey || process.env.GEMINI_API_KEY));
+    const allSlots = [config.vision, config.visionFailover, config.text, config.textFailover];
+    const geminiSlot = allSlots.find(
+      (s) => s.provider === "gemini" && (s.apiKey || process.env.GEMINI_API_KEY)
+    );
+    const openAIOAuthSlot = hasOpenAIOAuth
+      ? allSlots.find((s) => s.provider === "openai-oauth")
+      : undefined;
     this.imageSearch = geminiSlot
-      ? buildProvider(geminiSlot)
+      ? buildProvider(geminiSlot, hasOpenAIOAuth)
       : process.env.GEMINI_API_KEY
         ? new GeminiProvider(process.env.GEMINI_API_KEY)
-        : null;
+        : openAIOAuthSlot
+          ? buildProvider(openAIOAuthSlot, hasOpenAIOAuth)
+          : null;
 
     // If no vision provider is configured, fall back to the text provider for
     // vision — but only use it directly when it's actually vision-capable
@@ -250,8 +268,8 @@ export class ProviderRouter implements AIProvider {
   // ─── Vision operations → visionProvider ──────────────────
   scanLabel(imageBase64: string, mimeType: string): Promise<WineIdentification> { return this.visionProvider().scanLabel(imageBase64, mimeType); }
   fetchWineImage(wine: WineDataInput): Promise<AiWineImageResult> {
-    // Gemini-only op: prefer the resolved Gemini instance; the vision chain
-    // is only a last resort (its non-Gemini providers now throw clearly).
+    // Prefer a search-capable provider (Gemini Google Search grounding or
+    // OpenAI OAuth web_search); fall back to the vision chain as last resort.
     if (this.imageSearch) return this.imageSearch.fetchWineImage(wine);
     return this.visionProvider().fetchWineImage(wine);
   }

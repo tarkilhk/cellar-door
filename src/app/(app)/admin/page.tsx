@@ -14,10 +14,17 @@ import {
   updateAdminAIConfig,
   testProviderConnection,
   fetchAvailableModels,
+  getOpenAIOAuthAdminStatus,
+  startOpenAIOAuthFlow,
+  completeOpenAIOAuthFlow,
+  importOpenAIOAuthCredentials,
+  refreshOpenAIOAuthNow,
+  disconnectOpenAIOAuthSession,
 } from "@/server/actions/ai-config";
 import { AIConfigCard } from "@/components/admin/ai-config-card";
 import { BusinessLeadsCard } from "@/components/admin/business-leads-card";
 import type { AIConfigData } from "@/lib/ai/config";
+import type { OpenAIOAuthStatus } from "@/lib/ai/openai-oauth";
 import {
   Card,
   CardContent,
@@ -90,6 +97,34 @@ export default function AdminPage() {
   const [feedback, setFeedback] = useState<FeedbackItem[]>([]);
   const [aiConfig, setAiConfig] = useState<AIConfigData | null>(null);
   const [aiConfigError, setAiConfigError] = useState<string | null>(null);
+  const [openAIOAuth, setOpenAIOAuth] = useState<OpenAIOAuthStatus | null>(null);
+  const [openAIOAuthBanner] = useState<{
+    kind: "success" | "error";
+    text: string;
+  } | null>(() => {
+    if (typeof window === "undefined") return null;
+    const params = new URLSearchParams(window.location.search);
+    const statusParam = params.get("openai_oauth");
+    const errParam = params.get("openai_oauth_error");
+    if (statusParam === "connected") {
+      return {
+        kind: "success",
+        text: "Connected to ChatGPT. Select 'OpenAI (ChatGPT OAuth)' in any provider slot above.",
+      };
+    }
+    if (errParam) {
+      return { kind: "error", text: errParam };
+    }
+    return null;
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("openai_oauth") || params.has("openai_oauth_error")) {
+      window.history.replaceState({}, "", "/admin");
+    }
+  }, []);
 
   useEffect(() => {
     async function fetchStats() {
@@ -127,6 +162,23 @@ export default function AdminPage() {
             enabled: true,
           });
           if (aiResult.error) setAiConfigError(aiResult.error);
+        }
+        // Fetch OpenAI OAuth status (non-secret summary)
+        const oauthResult = await getOpenAIOAuthAdminStatus(adminToken);
+        if (oauthResult.data) {
+          setOpenAIOAuth(oauthResult.data);
+        } else {
+          setOpenAIOAuth({
+            connected: false,
+            hasClientId: false,
+            email: null,
+            planUsageEnabled: false,
+            expiresAt: null,
+            lastRefreshedAt: null,
+            lastError: null,
+            hostId: null,
+            pendingActive: false,
+          });
         }
       } catch {
         setError("Failed to load admin dashboard.");
@@ -580,6 +632,43 @@ export default function AdminPage() {
             if (!token && !isSingleUserMode()) return { error: "Not authenticated" };
             const adminToken = token ?? "";
             return fetchAvailableModels(adminToken, provider, apiKey, baseUrl);
+          }}
+          openAIOAuth={openAIOAuth ?? undefined}
+          openAIOAuthBanner={openAIOAuthBanner}
+          openAIOAuthHandlers={{
+            onStart: async (opts) => {
+              const token = await getIdToken();
+              if (!token && !isSingleUserMode()) return { error: "Not authenticated" };
+              return startOpenAIOAuthFlow(token ?? "", opts);
+            },
+            onComplete: async (callbackUrl) => {
+              const token = await getIdToken();
+              if (!token && !isSingleUserMode()) return { error: "Not authenticated" };
+              const res = await completeOpenAIOAuthFlow(token ?? "", callbackUrl);
+              if (res.data) setOpenAIOAuth(res.data);
+              return res;
+            },
+            onImport: async (jsonPayload) => {
+              const token = await getIdToken();
+              if (!token && !isSingleUserMode()) return { error: "Not authenticated" };
+              const res = await importOpenAIOAuthCredentials(token ?? "", jsonPayload);
+              if (res.data) setOpenAIOAuth(res.data);
+              return res;
+            },
+            onRefresh: async () => {
+              const token = await getIdToken();
+              if (!token && !isSingleUserMode()) return { error: "Not authenticated" };
+              const res = await refreshOpenAIOAuthNow(token ?? "");
+              if (res.data) setOpenAIOAuth(res.data);
+              return res;
+            },
+            onDisconnect: async (opts) => {
+              const token = await getIdToken();
+              if (!token && !isSingleUserMode()) return { error: "Not authenticated" };
+              const res = await disconnectOpenAIOAuthSession(token ?? "", opts);
+              if (res.data) setOpenAIOAuth(res.data.status);
+              return res;
+            },
           }}
         />
       )}

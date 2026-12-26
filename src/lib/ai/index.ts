@@ -14,9 +14,10 @@ let _router: ProviderRouter | null = null;
 let _configHash: string = "";
 
 /** Deterministic hash of the relevant config fields for cache invalidation. */
-function hashConfig(config: AIConfigData): string {
+function hashConfig(config: AIConfigData, hasOpenAIOAuth: boolean): string {
   const payload = [
     config.enabled,
+    hasOpenAIOAuth,
     config.text.provider, config.text.apiKey, config.text.model, config.text.baseUrl,
     config.textFailover.provider, config.textFailover.apiKey, config.textFailover.model, config.textFailover.baseUrl,
     config.vision.provider, config.vision.apiKey, config.vision.model, config.vision.baseUrl,
@@ -25,9 +26,31 @@ function hashConfig(config: AIConfigData): string {
   return createHash("sha256").update(payload).digest("hex").slice(0, 12);
 }
 
-/** Check if a config has at least one real (non-mock) provider configured. */
-function hasAnyProvider(config: AIConfigData): boolean {
-  return !!(config.text.provider || config.textFailover.provider || config.vision.provider || config.visionFailover.provider);
+function usesOpenAIOAuth(slots: Array<{ provider: string }>): boolean {
+  return slots.some((s) => s.provider === "openai-oauth");
+}
+
+function isRealSlot(slot: { provider: string }, hasOpenAIOAuth: boolean): boolean {
+  if (!slot.provider || slot.provider === "mock") return false;
+  if (slot.provider === "openai-oauth") return hasOpenAIOAuth;
+  return true;
+}
+
+/** Check if a config has at least one usable real (non-mock) provider configured. */
+function hasAnyProvider(config: AIConfigData, hasOpenAIOAuth: boolean): boolean {
+  return (
+    isRealSlot(config.text, hasOpenAIOAuth) ||
+    isRealSlot(config.textFailover, hasOpenAIOAuth) ||
+    isRealSlot(config.vision, hasOpenAIOAuth) ||
+    isRealSlot(config.visionFailover, hasOpenAIOAuth)
+  );
+}
+
+async function resolveOpenAIOAuthActive(config: AIConfigData): Promise<boolean> {
+  const allSlots = [config.text, config.textFailover, config.vision, config.visionFailover];
+  if (!usesOpenAIOAuth(allSlots)) return false;
+  const { hasActiveOpenAIOAuth } = await import("./openai-oauth");
+  return hasActiveOpenAIOAuth();
 }
 
 /** Get the singleton provider router instance */
@@ -35,15 +58,16 @@ export async function getAIProvider(): Promise<AIProvider> {
   try {
     const { getAIConfig } = await import("./config");
     const config = await getAIConfig();
-    const hash = hashConfig(config);
+    const hasOpenAIOAuth = await resolveOpenAIOAuthActive(config);
+    const hash = hashConfig(config, hasOpenAIOAuth);
 
     // Cache hit — same config as last call
     if (_router && _configHash === hash) {
       return _router;
     }
 
-    if (config.enabled && hasAnyProvider(config)) {
-      _router = new ProviderRouter(config);
+    if (config.enabled && hasAnyProvider(config, hasOpenAIOAuth)) {
+      _router = new ProviderRouter(config, { hasOpenAIOAuth });
       _configHash = hash;
       return _router;
     }
@@ -81,7 +105,8 @@ export async function isAIAvailable(): Promise<boolean> {
   try {
     const { getAIConfig } = await import("./config");
     const config = await getAIConfig();
-    return config.enabled && hasAnyProvider(config);
+    const hasOpenAIOAuth = await resolveOpenAIOAuthActive(config);
+    return config.enabled && hasAnyProvider(config, hasOpenAIOAuth);
   } catch {
     return false;
   }
@@ -97,8 +122,13 @@ export async function isTextAIAvailable(): Promise<boolean> {
   try {
     const { getAIConfig } = await import("./config");
     const config = await getAIConfig();
-    const real = (p: string) => !!p && p !== "mock";
-    return config.enabled && (real(config.text.provider) || real(config.textFailover.provider));
+    if (!config.enabled) return false;
+    const textSlots = [config.text, config.textFailover];
+    const hasOpenAIOAuth = usesOpenAIOAuth(textSlots)
+      ? (await import("./openai-oauth")).hasActiveOpenAIOAuth()
+      : Promise.resolve(false);
+    const oauthReady = await hasOpenAIOAuth;
+    return isRealSlot(config.text, oauthReady) || isRealSlot(config.textFailover, oauthReady);
   } catch {
     return false;
   }

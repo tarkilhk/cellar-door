@@ -2,12 +2,17 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 process.env.DATABASE_URL = "postgresql://stub";
 
-// GeminiProvider instances are markers — we only test ROUTING, not calls.
+// GeminiProvider and OpenAIOAuthProvider instances are markers — we only test ROUTING, not calls.
 vi.mock("@/lib/ai/gemini", () => ({
   GeminiProvider: class {
     key: string;
     constructor(key: string) { this.key = key; }
     fetchWineImage = vi.fn().mockResolvedValue({ imageUrl: "https://img", source: "google" });
+  },
+}));
+vi.mock("@/lib/ai/openai-oauth-provider", () => ({
+  OpenAIOAuthProvider: class {
+    fetchWineImage = vi.fn().mockResolvedValue({ imageUrl: "data:image/jpeg;base64,oai", source: "openai" });
   },
 }));
 
@@ -61,5 +66,14 @@ describe("label-image search routing", () => {
   it("with no Gemini anywhere, image search rejects loudly (never empty success)", async () => {
     const router = new ProviderRouter(routerConfig({ vision: slot("alibaba") }));
     await expect(router.fetchWineImage(WINE)).rejects.toThrow(/requires Gemini|cannot search/);
+  });
+
+  it("routes fetchWineImage to OpenAI OAuth when no Gemini is configured", async () => {
+    const router = new ProviderRouter(
+      routerConfig({ text: slot("openai-oauth", "") }),
+      { hasOpenAIOAuth: true }
+    );
+    const result = await router.fetchWineImage(WINE);
+    expect(result).toEqual({ imageUrl: "data:image/jpeg;base64,oai", source: "openai" });
   });
 });

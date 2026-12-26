@@ -2,7 +2,7 @@
 // Uses @google/genai SDK for all AI operations
 
 import { GoogleGenAI } from "@google/genai";
-import { assertPublicUrl } from "@/lib/ssrf-guard";
+import { fetchOgImageFromPageUrl } from "./image-scrape";
 import type { AIProvider } from "./provider";
 import type {
   WineIdentification,
@@ -279,39 +279,7 @@ export class GeminiProvider implements AIProvider {
         const pageUrl = redirectRes.headers.get("location");
         if (!pageUrl) continue;
 
-        // SSRF guard: pageUrl must be https and resolve to a PUBLIC host.
-        // assertPublicUrl resolves DNS and blocks all private/reserved ranges
-        // (a string-prefix check missed 172.17-31/Docker and DNS rebinding).
-        try {
-          const parsedPageUrl = await assertPublicUrl(pageUrl);
-          if (parsedPageUrl.protocol !== "https:") continue;
-        } catch {
-          continue; // invalid or private/blocked host
-        }
-
-        const pageRes = await fetch(pageUrl, {
-          headers: {
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-            Accept: "text/html,*/*",
-          },
-          signal: AbortSignal.timeout(10000),
-          // Don't follow redirects into a private host after the public check.
-          redirect: "manual",
-        });
-
-        if (!pageRes.ok) continue;
-        const html = await pageRes.text();
-
-        const ogMatch =
-          html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ||
-          html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i);
-
-        if (!ogMatch) continue;
-
-        // og:image is often root-relative; resolve it against the page URL
-        // the SSRF guard already vetted. Absolute URLs pass through unchanged.
-        const imageUrl = new URL(ogMatch[1], pageUrl).toString();
-        const dataUrl = await this.downloadImageAsDataUrl(imageUrl, pageUrl);
+        const dataUrl = await fetchOgImageFromPageUrl(pageUrl);
         if (dataUrl) {
           return { imageUrl: dataUrl, source: "google" };
         }
@@ -322,34 +290,6 @@ export class GeminiProvider implements AIProvider {
 
     // Grounding ran but no chunk produced a usable image — a genuine miss.
     return { imageUrl: "", source: "google" };
-  }
-
-  /** Download an image from a URL and convert to a data URL (base64) */
-  private async downloadImageAsDataUrl(url: string, referer?: string): Promise<string | null> {
-    try {
-      await assertPublicUrl(url); // SSRF guard: image host must be public
-      const res = await fetch(url, {
-        headers: {
-          "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-          Accept: "image/*,*/*;q=0.8",
-          Referer: referer || "https://www.google.com/",
-        },
-        signal: AbortSignal.timeout(12000),
-        redirect: "manual",
-      });
-
-      if (!res.ok) return null;
-
-      const contentType = res.headers.get("content-type") || "image/jpeg";
-      if (!contentType.startsWith("image/")) return null;
-
-      const buffer = Buffer.from(await res.arrayBuffer());
-      if (buffer.length > 3_145_728 || buffer.length < 2048) return null;
-
-      return `data:${contentType};base64,${buffer.toString("base64")}`;
-    } catch {
-      return null;
-    }
   }
 
   async extractWineList(

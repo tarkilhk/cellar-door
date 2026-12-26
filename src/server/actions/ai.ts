@@ -2,7 +2,7 @@
 // Server actions wrapping AI provider calls
 // API keys stay server-side — client components call these actions
 
-import { getAIProvider, isAIAvailable } from "@/lib/ai";
+import { getAIProvider, isAIAvailable, isTextAIAvailable } from "@/lib/ai";
 import { MockAIProvider } from "@/lib/ai/mock";
 import type { AIProvider } from "@/lib/ai/provider";
 import { isDemoRequest } from "@/lib/demo";
@@ -104,7 +104,11 @@ function deduplicate<T>(key: string, fn: () => Promise<T>): Promise<T> {
 
 export type AIResult<T> =
   | { success: true; data: T; isMock: boolean }
-  | { success: false; error: string; code?: "UPGRADE_REQUIRED" | "WINE_LIMIT_REACHED" | "CREDITS_EXHAUSTED" };
+  | {
+      success: false;
+      error: string;
+      code?: "UPGRADE_REQUIRED" | "WINE_LIMIT_REACHED" | "CREDITS_EXHAUSTED" | "AI_NOT_CONFIGURED";
+    };
 
 interface AIGate {
   userId: string;
@@ -141,7 +145,8 @@ async function wrapAI<T>(
 
     const data = await fn();
     // Success — reservation stays consumed. No further DB write needed.
-    return { success: true, data, isMock: !(await isAIAvailable()) };
+    const isMock = (await isDemoRequest()) || !(await isAIAvailable());
+    return { success: true, data, isMock };
   } catch (err) {
     // Refund the reservation if the AI call (or anything after the reserve)
     // threw. We don't refund on the gate-builder / requireFeature path since
@@ -204,8 +209,8 @@ export async function aiSearchWine(
     wineIdCache.set(cacheKey, { data: result.data, cachedAt: Date.now() }); capCache(wineIdCache);
   }
 
-  // Post-save: cache metadata for future lookups
-  if (result.success && result.data.name && result.data.winery) {
+  // Post-save: cache real (non-mock) metadata for future lookups
+  if (result.success && !result.isMock && result.data.name && result.data.winery) {
     const { saveWineMetadata } = await import("@/server/wine-metadata-store");
     saveWineMetadata(result.data).catch(() => {});
   }
@@ -329,8 +334,8 @@ export async function aiBarcodeLookup(
     () => buildGate("barcodeAiLookup", "auto_fill", 1, _userId)
   );
 
-  // Cache successful AI results in both in-memory and DB caches
-  if (aiResult.success) {
+  // Cache successful real (non-mock) AI results in both in-memory and DB caches
+  if (aiResult.success && !aiResult.isMock) {
     wineIdCache.set(barcodeCacheKey, { data: aiResult.data, cachedAt: Date.now() }); capCache(wineIdCache);
     await prisma.barcodeCache.create({
       data: { barcode: code, data: aiResult.data as unknown as import("@/generated/prisma/client").Prisma.InputJsonValue },
@@ -404,8 +409,8 @@ export async function aiScanLabel(
     async () => (await getProviderForRequest()).scanLabel(imageBase64, mimeType),
     () => buildGate("labelScanning", "label_scan", 2, _userId)
   );
-  // Post-save: cache metadata for future enrichment lookups
-  if (result.success && result.data.name && result.data.winery) {
+  // Post-save: cache real (non-mock) metadata for future enrichment lookups
+  if (result.success && !result.isMock && result.data.name && result.data.winery) {
     const { saveWineMetadata } = await import("@/server/wine-metadata-store");
     saveWineMetadata(result.data).catch(() => {});
   }
@@ -443,12 +448,33 @@ export async function aiEnrichWine(
   wine: WineDataInput,
   _userId?: string
 ): Promise<AIResult<AiWineEnrichmentResult>> {
-  // Pre-lookup: check enrichment cache (30-day TTL) before calling AI
-  if (wine.winery && wine.name) {
-    const { getEnrichmentCache } = await import("@/lib/ai/cache");
-    const cached = await getEnrichmentCache(wine.winery, wine.name, wine.vintage ?? null);
-    if (cached) {
-      return { success: true, data: cached.data, isMock: false };
+  const isDemo = await isDemoRequest();
+
+  if (!isDemo) {
+    // Enforce auth before revealing provider config or reading shared cache.
+    const userId = await getAuthenticatedUserId();
+    if (!userId) {
+      return { success: false, error: "Unauthorized" };
+    }
+    // Never silently fall back to MockAIProvider for real users — that wrote
+    // fabricated descriptions/scores onto bottles, stamped aiEnrichedAt, and
+    // polluted the 30-day WineMetadata cache.
+    if (!(await isTextAIAvailable())) {
+      return {
+        success: false,
+        error:
+          "No AI provider configured. Configure a text provider in /admin or set GEMINI_API_KEY.",
+        code: "AI_NOT_CONFIGURED",
+      };
+    }
+
+    // Pre-lookup: check enrichment cache (30-day TTL) before calling AI
+    if (wine.winery && wine.name) {
+      const { getEnrichmentCache } = await import("@/lib/ai/cache");
+      const cached = await getEnrichmentCache(wine.winery, wine.name, wine.vintage ?? null);
+      if (cached) {
+        return { success: true, data: cached.data, isMock: false };
+      }
     }
   }
 
@@ -457,8 +483,8 @@ export async function aiEnrichWine(
     () => buildGate("wineEnrichment", "enrich_text", 1, _userId)
   );
 
-  // Post-save: store in enrichment cache for future lookups
-  if (result.success && wine.name && wine.winery) {
+  // Post-save: store real (non-mock, non-demo) results in enrichment cache
+  if (result.success && !result.isMock && !isDemo && wine.name && wine.winery) {
     const { setEnrichmentCache } = await import("@/lib/ai/cache");
     setEnrichmentCache(wine.winery, wine.name, wine.vintage ?? null, result.data).catch(() => {});
   }
@@ -471,18 +497,35 @@ export async function aiFetchWineImage(
   wine: WineDataInput,
   _userId?: string
 ): Promise<AIResult<AiWineImageResult>> {
-  // Pre-lookup: check if we already have an image URL cached (saves 5 credits)
-  if (wine.winery && wine.name) {
-    const db = (await import("@/lib/db")).prisma;
-    const cached = await db.wineMetadata.findFirst({
-      where: {
-        ...metadataWhere(wine.winery, wine.name, wine.vintage ?? null),
-        imageUrl: { not: "" },
-      },
-      select: { imageUrl: true },
-    });
-    if (cached?.imageUrl) {
-      return { success: true, data: { imageUrl: cached.imageUrl, source: "google" as const }, isMock: false };
+  const isDemo = await isDemoRequest();
+
+  if (!isDemo) {
+    const userId = await getAuthenticatedUserId();
+    if (!userId) {
+      return { success: false, error: "Unauthorized" };
+    }
+    if (!(await isAIAvailable())) {
+      return {
+        success: false,
+        error:
+          "No AI provider configured. Configure Gemini or OpenAI OAuth in /admin, or set GEMINI_API_KEY to search for label images.",
+        code: "AI_NOT_CONFIGURED",
+      };
+    }
+
+    // Pre-lookup: check if we already have an image URL cached (saves 5 credits)
+    if (wine.winery && wine.name) {
+      const db = (await import("@/lib/db")).prisma;
+      const cached = await db.wineMetadata.findFirst({
+        where: {
+          ...metadataWhere(wine.winery, wine.name, wine.vintage ?? null),
+          imageUrl: { not: "" },
+        },
+        select: { imageUrl: true },
+      });
+      if (cached?.imageUrl) {
+        return { success: true, data: { imageUrl: cached.imageUrl, source: "google" as const }, isMock: false };
+      }
     }
   }
 
@@ -491,8 +534,8 @@ export async function aiFetchWineImage(
     () => buildGate("aiFindImage", "find_image", 5, _userId)
   );
 
-  // Post-save: cache the image URL
-  if (result.success && result.data.imageUrl && wine.winery && wine.name) {
+  // Post-save: cache real (non-mock, non-demo) image URLs
+  if (result.success && !result.isMock && !isDemo && result.data.imageUrl && wine.winery && wine.name) {
     const { saveWineMetadataImage } = await import("@/server/wine-metadata-store");
     saveWineMetadataImage(wine.winery, wine.name, wine.vintage, result.data.imageUrl).catch(() => {});
   }

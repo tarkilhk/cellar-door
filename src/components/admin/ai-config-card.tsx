@@ -14,22 +14,30 @@ import {
   Loader2, CheckCircle2, XCircle, Brain, Eye, EyeOff, RefreshCw, MessageSquare, Image as ImageIcon,
 } from "lucide-react";
 import type { AIConfigData, ProviderSlot } from "@/lib/ai/config";
+import type { OpenAIOAuthStatus } from "@/lib/ai/openai-oauth";
 import type { ModelInfo } from "@/server/actions/ai-config";
+import { OpenAIOAuthSection, type OpenAIOAuthHandlers } from "./openai-oauth-section";
 import { cn } from "@/lib/utils";
+
+type TestableProvider = "gemini" | "deepseek" | "alibaba" | "minimax" | "openai-oauth" | "mock";
+type FetchableProvider = "gemini" | "deepseek" | "alibaba" | "minimax" | "openai-oauth";
 
 interface Props {
   config: AIConfigData;
   onSave: (updates: Partial<AIConfigData>) => Promise<{ error?: string; data?: AIConfigData }>;
   onTestConnection: (
-    provider: "gemini" | "deepseek" | "alibaba" | "minimax" | "mock",
+    provider: TestableProvider,
     apiKey?: string,
     baseUrl?: string
   ) => Promise<{ error?: string; data?: { success: boolean; latency: number } }>;
   onFetchModels: (
-    provider: "gemini" | "deepseek" | "alibaba" | "minimax",
+    provider: FetchableProvider,
     apiKey?: string,
     baseUrl?: string
   ) => Promise<{ error?: string; data?: ModelInfo[] }>;
+  openAIOAuth?: OpenAIOAuthStatus;
+  openAIOAuthHandlers?: OpenAIOAuthHandlers;
+  openAIOAuthBanner?: { kind: "success" | "error"; text: string } | null;
 }
 
 // ─── Provider Slot Editor (primary or failover) ─────────────────
@@ -38,14 +46,16 @@ function ProviderSlotEditor({
   label, icon, description,
   slot, onChange,
   onFetchModels, onTest,
+  openAIOAuth,
 }: {
   label: string;
   icon: React.ReactNode;
   description: string;
   slot: ProviderSlot;
   onChange: (updated: ProviderSlot) => void;
-  onFetchModels: (provider: "gemini" | "deepseek" | "alibaba" | "minimax", apiKey?: string, baseUrl?: string) => Promise<{ error?: string; data?: ModelInfo[] }>;
-  onTest: (provider: "gemini" | "deepseek" | "alibaba" | "minimax" | "mock", apiKey?: string, baseUrl?: string) => Promise<{ error?: string; data?: { success: boolean; latency: number } }>;
+  onFetchModels: (provider: FetchableProvider, apiKey?: string, baseUrl?: string) => Promise<{ error?: string; data?: ModelInfo[] }>;
+  onTest: (provider: TestableProvider, apiKey?: string, baseUrl?: string) => Promise<{ error?: string; data?: { success: boolean; latency: number } }>;
+  openAIOAuth?: OpenAIOAuthStatus;
 }) {
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [fetching, setFetching] = useState(false);
@@ -59,13 +69,15 @@ function ProviderSlotEditor({
 
   const isGemini = slot.provider === "gemini";
   const isDeepseek = slot.provider === "deepseek";
+  const isOpenAIOAuth = slot.provider === "openai-oauth";
   const hasProvider = slot.provider && slot.provider !== "mock";
+  const oauthReady = !!(openAIOAuth?.connected && openAIOAuth?.planUsageEnabled);
 
   const handleFetch = useCallback(async () => {
     if (!slot.provider || slot.provider === "mock") return;
     setFetching(true); setFetchError(null); setTestResult(null);
     try {
-      const result = await onFetchModels(slot.provider as "gemini" | "deepseek" | "alibaba" | "minimax", slot.apiKey || undefined, slot.baseUrl || undefined);
+      const result = await onFetchModels(slot.provider as FetchableProvider, slot.apiKey || undefined, slot.baseUrl || undefined);
       if (result.error) setFetchError(result.error);
       else if (result.data) {
         setModels(result.data);
@@ -78,7 +90,7 @@ function ProviderSlotEditor({
     if (!slot.provider || slot.provider === "mock") return;
     setTesting(true); setTestResult(null);
     try {
-      const result = await onTest(slot.provider as "gemini" | "deepseek" | "alibaba" | "minimax" | "mock", slot.apiKey || undefined, slot.baseUrl || undefined);
+      const result = await onTest(slot.provider as TestableProvider, slot.apiKey || undefined, slot.baseUrl || undefined);
       if (result.error) setTestResult({ ok: false, message: result.error });
       else if (result.data?.success) setTestResult({ ok: true, message: `OK (${result.data.latency}ms)` });
     } finally { setTesting(false); }
@@ -122,6 +134,7 @@ function ProviderSlotEditor({
               <SelectValue placeholder="Select..." />
             </SelectTrigger>
             <SelectContent>
+              <SelectItem value="openai-oauth">OpenAI (ChatGPT OAuth)</SelectItem>
               <SelectItem value="gemini">Gemini</SelectItem>
               <SelectItem value="deepseek">Deepseek</SelectItem>
               <SelectItem value="alibaba">Alibaba</SelectItem>
@@ -131,8 +144,8 @@ function ProviderSlotEditor({
           </Select>
         </div>
 
-        {/* API Key (hidden when empty provider or none) */}
-        {hasProvider && (
+        {/* API Key (hidden when empty provider, mock, or OAuth) */}
+        {hasProvider && !isOpenAIOAuth && (
           <div className="space-y-1">
             <Label className="text-xs">API Key</Label>
             <div className="relative">
@@ -149,6 +162,26 @@ function ProviderSlotEditor({
               >
                 {showKey ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
               </button>
+            </div>
+          </div>
+        )}
+
+        {/* OAuth connection status hint inside the slot */}
+        {isOpenAIOAuth && (
+          <div className="space-y-1">
+            <Label className="text-xs">Authentication</Label>
+            <div className="flex h-8 items-center gap-1.5 rounded-md border bg-muted/40 px-2.5 text-xs">
+              {oauthReady ? (
+                <>
+                  <CheckCircle2 className="h-3.5 w-3.5 text-green-600 dark:text-green-400 shrink-0" />
+                  <span className="truncate">{openAIOAuth?.email || "ChatGPT OAuth active"}</span>
+                </>
+              ) : (
+                <>
+                  <XCircle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                  <span className="text-muted-foreground truncate">Connect ChatGPT OAuth below</span>
+                </>
+              )}
             </div>
           </div>
         )}
@@ -200,8 +233,8 @@ function ProviderSlotEditor({
         </div>
       )}
 
-      {/* Base URL (custom API endpoint) */}
-      {hasProvider && (
+      {/* Base URL (custom API endpoint — omitted for OpenAI OAuth which always uses api.openai.com/v1) */}
+      {hasProvider && !isOpenAIOAuth && (
         <div className="space-y-1">
           <Label className="text-xs">API Endpoint</Label>
           <Input value={slot.baseUrl} onChange={(e) => onChange({ ...slot, baseUrl: e.target.value })}
@@ -231,7 +264,15 @@ function ProviderSlotEditor({
 
 // ─── Main Card ──────────────────────────────────────────────
 
-export function AIConfigCard({ config: initialConfig, onSave, onTestConnection, onFetchModels }: Props) {
+export function AIConfigCard({
+  config: initialConfig,
+  onSave,
+  onTestConnection,
+  onFetchModels,
+  openAIOAuth,
+  openAIOAuthHandlers,
+  openAIOAuthBanner,
+}: Props) {
   const [config, setConfig] = useState<AIConfigData>(initialConfig);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -282,6 +323,7 @@ export function AIConfigCard({ config: initialConfig, onSave, onTestConnection, 
             onChange={(s) => updateSlot("text", s)}
             onFetchModels={onFetchModels}
             onTest={onTestConnection}
+            openAIOAuth={openAIOAuth}
           />
           <ProviderSlotEditor
             label="Failover"
@@ -291,6 +333,7 @@ export function AIConfigCard({ config: initialConfig, onSave, onTestConnection, 
             onChange={(s) => updateSlot("textFailover", s)}
             onFetchModels={onFetchModels}
             onTest={onTestConnection}
+            openAIOAuth={openAIOAuth}
           />
         </div>
 
@@ -307,11 +350,12 @@ export function AIConfigCard({ config: initialConfig, onSave, onTestConnection, 
           <ProviderSlotEditor
             label="Primary"
             icon={<ImageIcon className="h-4 w-4 text-primary" />}
-            description="Handles image-based AI operations. Use Gemini, Alibaba (qwen-vl), or MiniMax (M3 or newer)."
+            description="Handles image-based AI operations. Use OpenAI (ChatGPT OAuth), Gemini, Alibaba (qwen-vl), or MiniMax (M3 or newer)."
             slot={config.vision}
             onChange={(s) => updateSlot("vision", s)}
             onFetchModels={onFetchModels}
             onTest={onTestConnection}
+            openAIOAuth={openAIOAuth}
           />
           <ProviderSlotEditor
             label="Failover"
@@ -321,8 +365,21 @@ export function AIConfigCard({ config: initialConfig, onSave, onTestConnection, 
             onChange={(s) => updateSlot("visionFailover", s)}
             onFetchModels={onFetchModels}
             onTest={onTestConnection}
+            openAIOAuth={openAIOAuth}
           />
         </div>
+
+        {/* OpenAI OAuth ("Sign in with ChatGPT") connection manager */}
+        {openAIOAuth && openAIOAuthHandlers && (
+          <>
+            <div className="border-t border-border" />
+            <OpenAIOAuthSection
+              status={openAIOAuth}
+              handlers={openAIOAuthHandlers}
+              initialMessage={openAIOAuthBanner}
+            />
+          </>
+        )}
 
         {/* Error */}
         {saveError && (

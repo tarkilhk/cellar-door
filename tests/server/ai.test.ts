@@ -26,10 +26,17 @@ const getAiCreditsRemainingSpy = vi.fn().mockResolvedValue({
   tier: "PRO",
 });
 const searchWineSpy = vi.fn();
-const isAIAvailableSpy = vi.fn().mockReturnValue(true);
+const enrichWineSpy = vi.fn();
+const fetchWineImageSpy = vi.fn();
+const isAIAvailableSpy = vi.fn().mockResolvedValue(true);
+const isTextAIAvailableSpy = vi.fn().mockResolvedValue(true);
 const barcodeFindUniqueSpy = vi.fn();
 const barcodeCreateSpy = vi.fn().mockResolvedValue({});
+const wineMetadataFindFirstSpy = vi.fn().mockResolvedValue(null);
 const saveWineMetadataSpy = vi.fn().mockResolvedValue(undefined);
+const saveWineMetadataImageSpy = vi.fn().mockResolvedValue(undefined);
+const getEnrichmentCacheSpy = vi.fn().mockResolvedValue(null);
+const setEnrichmentCacheSpy = vi.fn().mockResolvedValue(undefined);
 
 class MockTierError extends Error {
   code: string;
@@ -71,14 +78,24 @@ vi.mock("@/server/tier-check", () => ({
 vi.mock("@/lib/ai", () => ({
   getAIProvider: () => ({
     searchWine: (...a: unknown[]) => searchWineSpy(...a),
+    enrichWine: (...a: unknown[]) => enrichWineSpy(...a),
+    fetchWineImage: (...a: unknown[]) => fetchWineImageSpy(...a),
   }),
   isAIAvailable: () => isAIAvailableSpy(),
+  isTextAIAvailable: () => isTextAIAvailableSpy(),
 }));
 
 vi.mock("@/lib/ai/mock", () => ({
   MockAIProvider: class {
     searchWine = (...a: unknown[]) => searchWineSpy(...a);
+    enrichWine = (...a: unknown[]) => enrichWineSpy(...a);
+    fetchWineImage = (...a: unknown[]) => fetchWineImageSpy(...a);
   },
+}));
+
+vi.mock("@/lib/ai/cache", () => ({
+  getEnrichmentCache: (...a: unknown[]) => getEnrichmentCacheSpy(...a),
+  setEnrichmentCache: (...a: unknown[]) => setEnrichmentCacheSpy(...a),
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -87,12 +104,15 @@ vi.mock("@/lib/db", () => ({
       findUnique: (...a: unknown[]) => barcodeFindUniqueSpy(...a),
       create: (...a: unknown[]) => barcodeCreateSpy(...a),
     },
+    wineMetadata: {
+      findFirst: (...a: unknown[]) => wineMetadataFindFirstSpy(...a),
+    },
   },
 }));
 
 vi.mock("@/server/wine-metadata-store", () => ({
   saveWineMetadata: (...a: unknown[]) => saveWineMetadataSpy(...a),
-  saveWineMetadataImage: vi.fn(),
+  saveWineMetadataImage: (...a: unknown[]) => saveWineMetadataImageSpy(...a),
 }));
 
 // ─── Defaults ─────────────────────────────────────────────────────────
@@ -111,8 +131,28 @@ beforeEach(() => {
   getAuthenticatedUserIdSpy.mockResolvedValue(null);
   resolveServerUserIdSpy.mockReset();
   requireFeatureSpy.mockResolvedValue("PRO");
-  isAIAvailableSpy.mockReturnValue(true);
+  isAIAvailableSpy.mockResolvedValue(true);
+  isTextAIAvailableSpy.mockResolvedValue(true);
   searchWineSpy.mockResolvedValue({ name: "Chateau X", winery: "Wx" });
+  enrichWineSpy.mockResolvedValue({
+    description: "Rich Cabernet",
+    foodPairings: "Grilled steak",
+    pairingNotes: "",
+    estimatedPrice: 65,
+    priceRange: { low: 50, high: 80 },
+    disposition: "D",
+    drinkBy: "2030",
+    drinkWindow: "2025-2030",
+    ratings: { rating_ws: 92 },
+    confidence: "high",
+  });
+  fetchWineImageSpy.mockResolvedValue({
+    imageUrl: "data:image/jpeg;base64,abc",
+    source: "google",
+  });
+  getEnrichmentCacheSpy.mockResolvedValue(null);
+  setEnrichmentCacheSpy.mockResolvedValue(undefined);
+  wineMetadataFindFirstSpy.mockResolvedValue(null);
   reserveAiCreditsSpy.mockResolvedValue({
     ok: true,
     tier: "PRO",
@@ -317,5 +357,97 @@ describe("security: no client-supplied identity (2026-09-10)", () => {
     const { getCreditsRemaining } = await import("@/server/actions/ai");
     await expect(getCreditsRemaining("victim")).rejects.toThrow("Unauthorized");
     expect(getAiCreditsRemainingSpy).not.toHaveBeenCalled();
+  });
+});
+
+const SAMPLE_WINE = {
+  name: "Cabernet Sauvignon",
+  winery: "Ridge",
+  vintage: 2019,
+  type: "red" as const,
+  region: "Napa Valley",
+  country: "USA",
+  grapeVariety: "Cabernet Sauvignon",
+};
+
+describe("aiEnrichWine — provider availability & cache safety", () => {
+  it("fails with AI_NOT_CONFIGURED when no real text provider is configured (no mock fallback, no cache write)", async () => {
+    getAuthenticatedUserIdSpy.mockResolvedValue("u1");
+    isTextAIAvailableSpy.mockResolvedValue(false);
+    isAIAvailableSpy.mockResolvedValue(false);
+    const { aiEnrichWine } = await import("@/server/actions/ai");
+
+    const result = await aiEnrichWine(SAMPLE_WINE);
+
+    expect(result).toMatchObject({
+      success: false,
+      code: "AI_NOT_CONFIGURED",
+    });
+    expect(getEnrichmentCacheSpy).not.toHaveBeenCalled();
+    expect(reserveAiCreditsSpy).not.toHaveBeenCalled();
+    expect(enrichWineSpy).not.toHaveBeenCalled();
+    expect(setEnrichmentCacheSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects unauthenticated callers before revealing AI configuration state", async () => {
+    getAuthenticatedUserIdSpy.mockResolvedValue(null);
+    isTextAIAvailableSpy.mockResolvedValue(false);
+    const { aiEnrichWine } = await import("@/server/actions/ai");
+
+    const result = await aiEnrichWine(SAMPLE_WINE);
+
+    expect(result).toEqual({ success: false, error: "Unauthorized" });
+    expect(isTextAIAvailableSpy).not.toHaveBeenCalled();
+  });
+
+  it("demo mode returns mock enrichment without touching the shared WineMetadata cache", async () => {
+    isDemoRequestSpy.mockResolvedValue(true);
+    isTextAIAvailableSpy.mockResolvedValue(true);
+    isAIAvailableSpy.mockResolvedValue(true);
+    const { aiEnrichWine } = await import("@/server/actions/ai");
+
+    const result = await aiEnrichWine(SAMPLE_WINE);
+
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.isMock).toBe(true);
+    expect(getEnrichmentCacheSpy).not.toHaveBeenCalled();
+    expect(setEnrichmentCacheSpy).not.toHaveBeenCalled();
+  });
+
+  it("caches real enrichment results when a text provider is configured", async () => {
+    getAuthenticatedUserIdSpy.mockResolvedValue("u1");
+    isTextAIAvailableSpy.mockResolvedValue(true);
+    isAIAvailableSpy.mockResolvedValue(true);
+    const { aiEnrichWine } = await import("@/server/actions/ai");
+
+    const result = await aiEnrichWine(SAMPLE_WINE);
+
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.isMock).toBe(false);
+    expect(enrichWineSpy).toHaveBeenCalledTimes(1);
+    expect(setEnrichmentCacheSpy).toHaveBeenCalledWith(
+      "Ridge",
+      "Cabernet Sauvignon",
+      2019,
+      expect.objectContaining({ description: "Rich Cabernet" })
+    );
+  });
+});
+
+describe("aiFetchWineImage — provider availability & cache safety", () => {
+  it("fails with AI_NOT_CONFIGURED when no AI provider is configured (no mock SVG, no cache write)", async () => {
+    getAuthenticatedUserIdSpy.mockResolvedValue("u1");
+    isAIAvailableSpy.mockResolvedValue(false);
+    const { aiFetchWineImage } = await import("@/server/actions/ai");
+
+    const result = await aiFetchWineImage(SAMPLE_WINE);
+
+    expect(result).toMatchObject({
+      success: false,
+      code: "AI_NOT_CONFIGURED",
+    });
+    expect(reserveAiCreditsSpy).not.toHaveBeenCalled();
+    expect(fetchWineImageSpy).not.toHaveBeenCalled();
+    expect(saveWineMetadataImageSpy).not.toHaveBeenCalled();
   });
 });

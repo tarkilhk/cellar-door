@@ -39,7 +39,8 @@ async function processOneWine(
   userId: string | undefined,
   onUpdate: (wineId: string, updates: Partial<Wine>) => Promise<void>,
   setResults: ResultUpdater,
-  fetchImages: boolean
+  fetchImages: boolean,
+  onAbortBatch?: () => void
 ): Promise<void> {
   updateResultAt(setResults, idx, { status: "processing" });
 
@@ -51,6 +52,9 @@ async function processOneWine(
     if (textNeeded) {
       const result = await aiEnrichWine(wineInput, userId ?? undefined);
       if (!result.success) {
+        if (result.code === "AI_NOT_CONFIGURED") {
+          onAbortBatch?.();
+        }
         updateResultAt(setResults, idx, { status: "error", error: result.error });
         return;
       }
@@ -218,7 +222,8 @@ export function useBulkEnrichment(
           userId ?? undefined,
           onUpdate,
           setResults,
-          fetchImages
+          fetchImages,
+          () => { abortRef.current = true; }
         );
         setProcessedCount((c) => c + 1);
       }

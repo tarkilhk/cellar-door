@@ -607,6 +607,38 @@ model AIConfig {
   updatedAt   DateTime @updatedAt
 }
 
+// ============================================================
+// OPENAI OAUTH ("Sign in with ChatGPT" — ChatGPT plan usage)
+// Singleton row (id="default") storing encrypted OAuth credentials,
+// persistent ext_agent_host_id, issued dynamic client_id, and
+// short-lived PKCE state for browser authorization.
+// ============================================================
+
+model OpenAIOAuth {
+  id                 String    @id @default("default")
+  hostId             String    // Stable urn:uuid:... ext_agent_host_id for this installation
+  clientId           String?   // Issued oaiapp_... client_id (never "dynamic_agent_client")
+  subject            String?   // Validated OIDC sub
+  email              String?   // Validated email from ID token
+  accessToken        String?   // Encrypted at rest via ENCRYPTION_KEY
+  refreshToken       String?   // Encrypted at rest via ENCRYPTION_KEY
+  idToken            String?   // Encrypted at rest via ENCRYPTION_KEY (used for id_token_hint)
+  expiresAt          DateTime? // Access token expiry
+  scopes             String?   // Space-separated granted scopes
+  planUsageEnabled   Boolean   @default(false) // true when scopes include chatgpt.tokens.use.direct
+
+  // Short-lived pending PKCE authorization attempt (cleared on completion)
+  pendingState       String?
+  pendingNonce       String?
+  pendingVerifier    String?   // Encrypted at rest via ENCRYPTION_KEY
+  pendingRedirectUri String?
+  pendingCreatedAt   DateTime?
+
+  lastRefreshedAt    DateTime?
+  lastError          String?
+  updatedAt          DateTime  @updatedAt
+}
+
 // B2B demo-request leads captured from the /restaurants landing page.
 // Not user-scoped — leads arrive before an account exists.
 model BusinessLead {

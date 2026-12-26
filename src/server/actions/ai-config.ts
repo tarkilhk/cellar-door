@@ -4,6 +4,17 @@ import { requireAdmin } from "@/server/auth-guard";
 import { getAIConfig, setAIConfig } from "@/lib/ai/config";
 import type { AIConfigData, ProviderSlot } from "@/lib/ai/config";
 import { openAIDefaultBaseUrl } from "@/lib/ai/deepseek";
+import {
+  getOpenAIOAuthStatus,
+  startOpenAIOAuth,
+  completeOpenAIOAuth,
+  importOpenAIOAuthSession,
+  getValidOpenAIAccessToken,
+  disconnectOpenAIOAuth,
+  OPENAI_RESOURCE,
+  type OpenAIOAuthStatus,
+  type StartOpenAIOAuthResult,
+} from "@/lib/ai/openai-oauth";
 
 /** Sentinels used in the admin UI for API keys that are already set and should be preserved. */
 const API_KEY_PLACEHOLDER = "••••••••••••••••";
@@ -130,8 +141,8 @@ function preserveUnchangedKeys(
     const slotData = incoming[slot] as ProviderSlot | undefined;
     if (!slotData || slotData.apiKey !== API_KEY_PLACEHOLDER) continue;
     const own = existing[slot];
-    if (!slotData.provider || slotData.provider === "mock") {
-      slotData.apiKey = ""; // slot cleared — don't keep a key nothing uses
+    if (!slotData.provider || slotData.provider === "mock" || slotData.provider === "openai-oauth") {
+      slotData.apiKey = ""; // slot cleared or OAuth-backed — don't keep an API key nothing uses
       continue;
     }
     if (own.provider === slotData.provider) {
@@ -209,13 +220,57 @@ function sortModels(models: ModelInfo[]): ModelInfo[] {
  */
 export async function fetchAvailableModels(
   idToken: string,
-  provider: "gemini" | OpenAICompatProvider,
+  provider: "gemini" | OpenAICompatProvider | "openai-oauth",
   apiKey?: string,
   baseUrl?: string
 ): Promise<{ error?: string; data?: ModelInfo[] }> {
   try {
     const admin = await requireAdmin(idToken);
     if (!admin.ok) return { error: admin.error };
+
+    if (provider === "openai-oauth") {
+      const fetchWithToken = async (forceRefresh: boolean) => {
+        const token = await getValidOpenAIAccessToken({ forceRefresh });
+        return fetch(`${OPENAI_RESOURCE}/models`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(10_000),
+        });
+      };
+      let res = await fetchWithToken(false);
+      if (res.status === 401) {
+        res = await fetchWithToken(true);
+      }
+      if (!res.ok) {
+        const body = await res.text().catch(() => "no body");
+        return { error: `OpenAI API returned ${res.status}: ${body.substring(0, 300)}` };
+      }
+      const json = (await res.json()) as {
+        models?: Array<{ slug?: string; display_name?: string; visibility?: string; input_modalities?: string[] }>;
+        data?: Array<{ id: string }>;
+      };
+      let models: ModelInfo[];
+      if (Array.isArray(json.models)) {
+        // SIWC catalog: filter visibility === "list" and preserve server order
+        models = json.models
+          .filter((m) => (!m.visibility || m.visibility === "list") && !!m.slug)
+          .map((m) => ({
+            id: m.slug!,
+            displayName: m.display_name || m.slug!,
+            supportsVision: Array.isArray(m.input_modalities)
+              ? m.input_modalities.includes("image")
+              : true,
+            isReasoning: false,
+          }));
+      } else {
+        models = (json.data || []).map((m) => ({
+          id: m.id,
+          displayName: m.id,
+          supportsVision: true,
+          isReasoning: false,
+        }));
+      }
+      return { data: models };
+    }
 
     const resolved = await resolveTestApiKey(apiKey, provider, baseUrl);
     if (resolved.error) return { error: resolved.error };
@@ -280,7 +335,7 @@ export async function fetchAvailableModels(
  */
 export async function testProviderConnection(
   idToken: string,
-  provider: "gemini" | OpenAICompatProvider | "mock",
+  provider: "gemini" | OpenAICompatProvider | "openai-oauth" | "mock",
   apiKey?: string,
   baseUrl?: string
 ): Promise<{ error?: string; data?: { success: boolean; latency: number } }> {
@@ -289,6 +344,27 @@ export async function testProviderConnection(
     if (!admin.ok) return { error: admin.error };
 
     if (provider === "mock") return { data: { success: true, latency: 0 } };
+
+    if (provider === "openai-oauth") {
+      const start = Date.now();
+      const attempt = async (forceRefresh: boolean) => {
+        const token = await getValidOpenAIAccessToken({ forceRefresh });
+        return fetch(`${OPENAI_RESOURCE}/models`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(10_000),
+        });
+      };
+      let res = await attempt(false);
+      if (res.status === 401) {
+        res = await attempt(true);
+      }
+      const latency = Date.now() - start;
+      if (!res.ok) {
+        const body = await res.text().catch(() => "no body");
+        return { error: `OpenAI API returned ${res.status}: ${body.substring(0, 300)}` };
+      }
+      return { data: { success: true, latency } };
+    }
 
     const resolved = await resolveTestApiKey(apiKey, provider, baseUrl);
     if (resolved.error) return { error: resolved.error };
@@ -328,5 +404,84 @@ export async function testProviderConnection(
     return { error: `Unknown provider: ${provider}` };
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Connection test failed" };
+  }
+}
+
+// ─── OpenAI OAuth ("Sign in with ChatGPT") Admin Actions ────
+
+export async function getOpenAIOAuthAdminStatus(
+  idToken: string
+): Promise<{ error?: string; data?: OpenAIOAuthStatus }> {
+  try {
+    const admin = await requireAdmin(idToken);
+    if (!admin.ok) return { error: admin.error };
+    return { data: await getOpenAIOAuthStatus() };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Failed to read OpenAI OAuth status" };
+  }
+}
+
+export async function startOpenAIOAuthFlow(
+  idToken: string,
+  options?: { redirectUri?: string; forceReconsent?: boolean; startFreshRegistration?: boolean }
+): Promise<{ error?: string; data?: StartOpenAIOAuthResult }> {
+  try {
+    const admin = await requireAdmin(idToken);
+    if (!admin.ok) return { error: admin.error };
+    return { data: await startOpenAIOAuth(options) };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Failed to start OpenAI sign-in" };
+  }
+}
+
+export async function completeOpenAIOAuthFlow(
+  idToken: string,
+  callbackUrl: string
+): Promise<{ error?: string; data?: OpenAIOAuthStatus }> {
+  try {
+    const admin = await requireAdmin(idToken);
+    if (!admin.ok) return { error: admin.error };
+    return { data: await completeOpenAIOAuth(callbackUrl) };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Failed to complete OpenAI sign-in" };
+  }
+}
+
+export async function importOpenAIOAuthCredentials(
+  idToken: string,
+  jsonPayload: string
+): Promise<{ error?: string; data?: OpenAIOAuthStatus }> {
+  try {
+    const admin = await requireAdmin(idToken);
+    if (!admin.ok) return { error: admin.error };
+    return { data: await importOpenAIOAuthSession(jsonPayload) };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Failed to import credentials" };
+  }
+}
+
+export async function refreshOpenAIOAuthNow(
+  idToken: string
+): Promise<{ error?: string; data?: OpenAIOAuthStatus }> {
+  try {
+    const admin = await requireAdmin(idToken);
+    if (!admin.ok) return { error: admin.error };
+    await getValidOpenAIAccessToken({ forceRefresh: true });
+    return { data: await getOpenAIOAuthStatus() };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Failed to refresh token" };
+  }
+}
+
+export async function disconnectOpenAIOAuthSession(
+  idToken: string,
+  options?: { clearClientRegistration?: boolean }
+): Promise<{ error?: string; data?: { status: OpenAIOAuthStatus; remoteRevoked: boolean } }> {
+  try {
+    const admin = await requireAdmin(idToken);
+    if (!admin.ok) return { error: admin.error };
+    return { data: await disconnectOpenAIOAuth(options) };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Failed to disconnect OpenAI OAuth" };
   }
 }
