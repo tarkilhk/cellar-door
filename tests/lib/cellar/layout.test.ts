@@ -8,7 +8,11 @@ import {
   findDisplacedBottlesForCabinetEdit,
   getEffectiveOrientation,
   getExpectedOrientation,
+  getInterleavedRowCounts,
+  getInterleavedSlotTier,
+  getInterleavedTrackGeometry,
   getMaxRowTrackPixelWidth,
+  getRowDepth,
   getRowTrackPixelWidth,
   normalizeRowConfigs,
   normalizeWallZones,
@@ -310,5 +314,70 @@ describe("cellar layout helpers", () => {
       ],
     });
     expect(getMaxRowTrackPixelWidth(fridge)).toBe(260);
+  });
+
+  it("maps neck-first interleaved positions to 5-front + 6-back and preserves base-first, 9-slot, 8-slot, and ordinary 2-deep shelves (#25)", () => {
+    // 11-slot neck-first: front = 2,4,6,8,10 (5), back = 1,3,5,7,9,11 (6)
+    expect(getInterleavedRowCounts(11, "neck")).toEqual({ frontCount: 5, backCount: 6 });
+    const neckFrontPositions: number[] = [];
+    const neckBackPositions: number[] = [];
+    for (let col = 0; col < 11; col++) {
+      if (getInterleavedSlotTier(col, "neck") === "front") {
+        neckFrontPositions.push(col + 1);
+      } else {
+        neckBackPositions.push(col + 1);
+      }
+    }
+    expect(neckFrontPositions).toEqual([2, 4, 6, 8, 10]);
+    expect(neckBackPositions).toEqual([1, 3, 5, 7, 9, 11]);
+
+    // 11-slot base-first: front = 1,3,5,7,9,11 (6), back = 2,4,6,8,10 (5)
+    expect(getInterleavedRowCounts(11, "base")).toEqual({ frontCount: 6, backCount: 5 });
+    // Custom 9-slot base-first: 5+4
+    expect(getInterleavedRowCounts(9, "base")).toEqual({ frontCount: 5, backCount: 4 });
+    // 8-slot base-first and neck-first: both 4+4 with opposite side assignments
+    expect(getInterleavedRowCounts(8, "base")).toEqual({ frontCount: 4, backCount: 4 });
+    expect(getInterleavedRowCounts(8, "neck")).toEqual({ frontCount: 4, backCount: 4 });
+    expect(
+      Array.from({ length: 8 }, (_, col) => col + 1).filter(
+        (pos) => getInterleavedSlotTier(pos - 1, "neck") === "front"
+      )
+    ).toEqual([2, 4, 6, 8]);
+    expect(
+      Array.from({ length: 8 }, (_, col) => col + 1).filter(
+        (pos) => getInterleavedSlotTier(pos - 1, "base") === "front"
+      )
+    ).toEqual([1, 3, 5, 7]);
+
+    // Staggered track geometry aligns neck-first (254px, back starts at 0, front starts at 19)
+    // symmetrically inside a 260px base-first fridge track (+3px on each side)
+    const neckGeom = getInterleavedTrackGeometry(11, false, "neck");
+    expect(neckGeom.backOffsetLeftPx).toBe(0);
+    expect(neckGeom.frontOffsetLeftPx).toBe(19);
+    expect(neckGeom.width).toBe(254);
+    expect(getRowTrackPixelWidth(11, true, false, "neck")).toBe(254);
+    // Even-count shelves have identical total width regardless of leftOrientation
+    expect(getRowTrackPixelWidth(8, true, false, "base")).toBe(191);
+    expect(getRowTrackPixelWidth(8, true, false, "neck")).toBe(191);
+
+    // Reload normalization preserves neck-first config, capacity stays 11, and ordinary 2-deep is unchanged
+    const normalized = normalizeRowConfigs([
+      { row: 0, label: "Champagne", layer: "Top", interleaved: true, leftOrientation: "neck" },
+      { row: 1, label: "Champagne", layer: "Bottom", stackedWithPrev: true, interleaved: true, leftOrientation: "base" },
+      { row: 2, label: "Standard 2-Deep", cols: 6, depth: 2 },
+    ]);
+    expect(normalized[0]).toEqual({
+      row: 0,
+      label: "Champagne",
+      layer: "Top",
+      interleaved: true,
+      leftOrientation: "neck",
+    });
+    const cab = makeCabinet({ rows: 3, cols: 11, depth: 1, rowConfigs: normalized });
+    expect(getRowDepth(cab, 0)).toBe(1);
+    expect(getRowDepth(cab, 1)).toBe(1);
+    expect(getRowDepth(cab, 2)).toBe(2);
+    expect(calcCabinetCapacity(cab)).toBe(11 + 11 + 12);
+    expect(getMaxRowTrackPixelWidth(cab)).toBe(260);
   });
 });

@@ -24,7 +24,7 @@ import {
 } from "@/types/wine";
 import {
   formatShelfHeading,
-  oppositeOrientation,
+  getInterleavedSlotTier,
   orientationPhrase,
   type ShelfDescriptor,
 } from "@/lib/cellar/layout";
@@ -104,10 +104,9 @@ export function InterleavedShelfView({
     const back: SlotEntry[] = [];
 
     for (let colIndex = 0; colIndex < shelf.cols; colIndex++) {
-      const isBack = colIndex % 2 === 1;
-      const expectedOrientation: BottleOrientation = isBack
-        ? oppositeOrientation(leftOrientation)
-        : leftOrientation;
+      const tier = getInterleavedSlotTier(colIndex, leftOrientation);
+      const isBack = tier === "back";
+      const expectedOrientation: BottleOrientation = isBack ? "neck" : "base";
       const wine = byCol.get(colIndex);
       const manualOrientation =
         wine?.orientation === "base" || wine?.orientation === "neck"
@@ -121,7 +120,7 @@ export function InterleavedShelfView({
 
       const entry: SlotEntry = {
         colIndex,
-        tier: isBack ? "back" : "front",
+        tier,
         tierIndex: isBack ? back.length : front.length,
         wine,
         expectedOrientation,
@@ -177,44 +176,46 @@ export function InterleavedShelfView({
             />
 
             {/* Front Row list */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-                  Front Row ({frontFilled} / {frontEntries.length})
-                </p>
-                <span className="text-[11px] text-muted-foreground/75">
-                  {orientationPhrase(leftOrientation)}
-                </span>
+            {frontEntries.length > 0 && (
+              <div className="space-y-2" data-shelf-list="front">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
+                    Front Row ({frontFilled} / {frontEntries.length})
+                  </p>
+                  <span className="text-[11px] text-muted-foreground/75">
+                    {orientationPhrase("base")}
+                  </span>
+                </div>
+                {frontEntries.map((entry) => (
+                  <ShelfSlotCard
+                    key={entry.colIndex}
+                    entry={entry}
+                    selectMode={selectMode}
+                    selected={!!(entry.wine && selectedIds.has(entry.wine.id))}
+                    onToggleSelection={() =>
+                      entry.wine && toggleSelection(entry.wine.id)
+                    }
+                    onWineClick={onWineClick}
+                    onWineLongPress={onWineLongPress}
+                    onEmptyClick={
+                      onEmptySlotClick
+                        ? () => onEmptySlotClick(entry.colIndex)
+                        : undefined
+                    }
+                  />
+                ))}
               </div>
-              {frontEntries.map((entry) => (
-                <ShelfSlotCard
-                  key={entry.colIndex}
-                  entry={entry}
-                  selectMode={selectMode}
-                  selected={!!(entry.wine && selectedIds.has(entry.wine.id))}
-                  onToggleSelection={() =>
-                    entry.wine && toggleSelection(entry.wine.id)
-                  }
-                  onWineClick={onWineClick}
-                  onWineLongPress={onWineLongPress}
-                  onEmptyClick={
-                    onEmptySlotClick
-                      ? () => onEmptySlotClick(entry.colIndex)
-                      : undefined
-                  }
-                />
-              ))}
-            </div>
+            )}
 
             {/* Back Row list */}
             {backEntries.length > 0 && (
-              <div className="space-y-2">
+              <div className="space-y-2" data-shelf-list="back">
                 <div className="flex items-center justify-between">
                   <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
                     Back Row ({backFilled} / {backEntries.length})
                   </p>
                   <span className="text-[11px] text-muted-foreground/75">
-                    {orientationPhrase(oppositeOrientation(leftOrientation))}
+                    {orientationPhrase("neck")}
                   </span>
                 </div>
                 {backEntries.map((entry) => (
@@ -279,15 +280,10 @@ function TopDownShelfTray({
   const pitch = 42;
   const bottleW = 24;
 
-  const lastFrontRight =
-    frontEntries.length > 0
-      ? padX + (frontEntries.length - 1) * pitch + bottleW
-      : 0;
-  const lastBackRight =
-    backEntries.length > 0
-      ? padX + (backEntries.length - 1) * pitch + pitch / 2 + bottleW
-      : 0;
-  const naturalWidth = Math.max(lastFrontRight, lastBackRight) + padX;
+  const totalCols = frontEntries.length + backEntries.length;
+  const lastRightEdge =
+    totalCols > 0 ? padX + (totalCols - 1) * (pitch / 2) + bottleW : 0;
+  const naturalWidth = lastRightEdge > 0 ? lastRightEdge + padX : 0;
   const viewBoxWidth = Math.max(naturalWidth, 180);
   const centerOffset = (viewBoxWidth - naturalWidth) / 2;
 
@@ -437,18 +433,22 @@ function TopDownShelfTray({
             strokeWidth={2}
           />
 
-          {/* Back-row bottles (odd indices, nestled from the back wall) */}
-          {backEntries.map((entry, idx) =>
+          {/* Back-row bottles (bases near the back wall, necks toward the door) */}
+          {backEntries.map((entry) =>
             renderBottle(
               entry,
-              centerOffset + padX + idx * pitch + pitch / 2,
+              centerOffset + padX + entry.colIndex * (pitch / 2),
               14
             )
           )}
 
-          {/* Front-row bottles (even indices, resting at the front rail) */}
-          {frontEntries.map((entry, idx) =>
-            renderBottle(entry, centerOffset + padX + idx * pitch, 44)
+          {/* Front-row bottles (bases resting at the front rail, necks toward the back) */}
+          {frontEntries.map((entry) =>
+            renderBottle(
+              entry,
+              centerOffset + padX + entry.colIndex * (pitch / 2),
+              44
+            )
           )}
 
           {/* Front wooden drawer rail */}

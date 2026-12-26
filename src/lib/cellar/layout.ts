@@ -117,17 +117,112 @@ export function getMaxColsInCabinet(cabinet: Pick<Cabinet, "rows" | "cols" | "ro
   return max;
 }
 
+export type InterleavedTier = "front" | "back";
+
+/**
+ * Determine which staggered row (front = base nearest the door, back = neck
+ * facing the door / base behind) a 0-based position occupies on an interleaved
+ * shelf. Derived strictly from the shelf's `leftOrientation` pattern so empty
+ * slots and individual bottle orientation overrides never shift other positions.
+ */
+export function getInterleavedSlotTier(
+  colIndex: number,
+  leftOrientation: BottleOrientation | null | undefined = "base"
+): InterleavedTier {
+  const left: BottleOrientation = leftOrientation === "neck" ? "neck" : "base";
+  const expected: BottleOrientation =
+    colIndex % 2 === 0 ? left : oppositeOrientation(left);
+  return expected === "base" ? "front" : "back";
+}
+
+/**
+ * Count how many positions sit in the front row (bases nearest the door) vs
+ * back row (bases behind, necks facing the door) on an interleaved shelf.
+ */
+export function getInterleavedRowCounts(
+  cols: number,
+  leftOrientation: BottleOrientation | null | undefined = "base"
+): { frontCount: number; backCount: number } {
+  if (cols <= 0) return { frontCount: 0, backCount: 0 };
+  const evenCount = Math.ceil(cols / 2);
+  const oddCount = Math.floor(cols / 2);
+  return leftOrientation === "neck"
+    ? { frontCount: oddCount, backCount: evenCount }
+    : { frontCount: evenCount, backCount: oddCount };
+}
+
+export interface InterleavedTrackGeometry {
+  width: number;
+  height: number;
+  frontOffsetLeftPx: number;
+  backOffsetLeftPx: number;
+  frontGapPx: number;
+  backGapPx: number;
+}
+
+/**
+ * Compute staggered interleaved row track geometry for a given width, density,
+ * and leftmost orientation. Adjacent positions always advance by half a pitch
+ * from left to right so a neck-first top layer (5 front + 6 back) aligns
+ * symmetrically above a base-first bottom layer (6 front + 5 back).
+ */
+export function getInterleavedTrackGeometry(
+  cols: number,
+  compact = false,
+  leftOrientation: BottleOrientation | null | undefined = "base"
+): InterleavedTrackGeometry {
+  const frontSlotPx = compact ? 28 : 40;
+  const frontGapPx = compact ? 2 : 4;
+  const pitchPx = frontSlotPx + frontGapPx;
+  const backSlotPx = compact ? 24 : 34;
+  const backGapPx = pitchPx - backSlotPx;
+  const height = compact ? 48 : 66;
+
+  const isNeckFirst = leftOrientation === "neck";
+  const frontOffsetLeftPx = isNeckFirst
+    ? pitchPx / 2 - (frontSlotPx - backSlotPx) / 2
+    : 0;
+  const backOffsetLeftPx = isNeckFirst
+    ? 0
+    : pitchPx / 2 + (frontSlotPx - backSlotPx) / 2;
+
+  const { frontCount, backCount } = getInterleavedRowCounts(cols, leftOrientation);
+  const frontRightEdge =
+    frontCount > 0
+      ? frontOffsetLeftPx +
+        frontCount * frontSlotPx +
+        Math.max(0, frontCount - 1) * frontGapPx
+      : 0;
+  const backRightEdge =
+    backCount > 0
+      ? backOffsetLeftPx +
+        backCount * backSlotPx +
+        Math.max(0, backCount - 1) * backGapPx
+      : 0;
+
+  return {
+    width: Math.max(frontRightEdge, backRightEdge),
+    height,
+    frontOffsetLeftPx,
+    backOffsetLeftPx,
+    frontGapPx,
+    backGapPx,
+  };
+}
+
 /**
  * Compute pixel width of a single slotted row's bottle track.
  * - Normal rows lay out `cols` slots side-by-side (`slotPx` + `2px` gap).
- * - Interleaved rows nest odd indices in the upper valleys between even
- *   indices (e.g. 11 positions = 6 front bases + 5 back necks), so a real
- *   6-front wine fridge renders at 6-bottle width instead of 11.
+ * - Interleaved rows nest back-row necks in the upper valleys between
+ *   front-row bases (e.g. 11 base-first = 6 front + 5 back; 11 neck-first =
+ *   5 front + 6 back), so a real 6-wide wine fridge renders at ~6-bottle width
+ *   instead of 11.
  */
 export function getRowTrackPixelWidth(
   cols: number,
   interleaved: boolean,
-  compact = false
+  compact = false,
+  leftOrientation: BottleOrientation | null | undefined = "base"
 ): number {
   if (cols <= 0) return 0;
   const frontSlotPx = compact ? 28 : 40;
@@ -135,23 +230,7 @@ export function getRowTrackPixelWidth(
     const gapPx = 2;
     return cols * frontSlotPx + Math.max(0, cols - 1) * gapPx;
   }
-  const frontGapPx = compact ? 2 : 4;
-  const pitchPx = frontSlotPx + frontGapPx;
-  const backSlotPx = compact ? 24 : 34;
-  const backOffsetLeftPx = pitchPx / 2 + (frontSlotPx - backSlotPx) / 2;
-  const backGapPx = pitchPx - backSlotPx;
-
-  const frontCount = Math.ceil(cols / 2);
-  const backCount = Math.floor(cols / 2);
-  const frontWidth =
-    frontCount * frontSlotPx + Math.max(0, frontCount - 1) * frontGapPx;
-  const backRightEdge =
-    backCount > 0
-      ? backOffsetLeftPx +
-        backCount * backSlotPx +
-        Math.max(0, backCount - 1) * backGapPx
-      : 0;
-  return Math.max(frontWidth, backRightEdge);
+  return getInterleavedTrackGeometry(cols, compact, leftOrientation).width;
 }
 
 /**
@@ -168,7 +247,12 @@ export function getMaxRowTrackPixelWidth(
     if (bulkRows.has(r)) continue;
     const rc = getRowConfig(cabinet, r);
     const cols = getRowCols(cabinet, r);
-    const w = getRowTrackPixelWidth(cols, rc?.interleaved === true, compact);
+    const w = getRowTrackPixelWidth(
+      cols,
+      rc?.interleaved === true,
+      compact,
+      rc?.leftOrientation
+    );
     if (w > maxPx) maxPx = w;
   }
   if (maxPx === 0) {

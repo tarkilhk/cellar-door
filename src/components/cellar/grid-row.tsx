@@ -4,7 +4,9 @@ import type { GridRowProps } from "./cabinet-grid-types";
 import type { BottleOrientation } from "@/types/wine";
 import {
   formatShelfHeading,
-  getRowTrackPixelWidth,
+  getInterleavedRowCounts,
+  getInterleavedSlotTier,
+  getInterleavedTrackGeometry,
   oppositeOrientation,
   orientationPhrase,
 } from "@/lib/cellar/layout";
@@ -40,8 +42,7 @@ export const GridRow = memo(function GridRow({
   const isStaggered = interleaved && cols > 1;
   const leftOrientation: BottleOrientation = shelf?.leftOrientation === "neck" ? "neck" : "base";
   const shelfPrefix = shelf ? formatShelfHeading(shelf) : `Row ${rowIndex + 1}`;
-  const frontCount = Math.ceil(cols / 2);
-  const backCount = Math.floor(cols / 2);
+  const { frontCount, backCount } = getInterleavedRowCounts(cols, leftOrientation);
 
   const buildSlot = (colIndex: number, isBackTier: boolean) => {
     const key = `${rowIndex}-${colIndex}`;
@@ -133,26 +134,19 @@ export const GridRow = memo(function GridRow({
     );
   };
 
-  // Staggered interleaved geometry: even indices (0, 2, 4…) form the front row
-  // resting on the shelf rail; odd indices (1, 3, 5…) nestle in the valleys
-  // directly above them so a 6+5 fridge shelf renders 6 bottles wide.
-  const frontSlotPx = compact ? 28 : 40;
-  const frontGapPx = compact ? 2 : 4;
-  const pitchPx = frontSlotPx + frontGapPx;
-  const backSlotPx = compact ? 24 : 34;
-  const backOffsetLeftPx = pitchPx / 2 + (frontSlotPx - backSlotPx) / 2;
-  const backGapPx = pitchPx - backSlotPx;
-  const staggeredWidth = isStaggered
-    ? getRowTrackPixelWidth(cols, true, compact)
-    : 0;
-  const staggeredHeight = compact ? 48 : 66;
+  // Staggered interleaved geometry: base-facing positions form the front row
+  // resting on the shelf rail; neck-facing positions nestle in the valleys
+  // behind them according to `leftOrientation`.
+  const staggeredGeometry = isStaggered
+    ? getInterleavedTrackGeometry(cols, compact, leftOrientation)
+    : null;
 
   const frontCells = [];
   const backCells = [];
   const flatCells = [];
   if (isStaggered) {
     for (let colIndex = 0; colIndex < cols; colIndex++) {
-      if (colIndex % 2 === 0) {
+      if (getInterleavedSlotTier(colIndex, leftOrientation) === "front") {
         frontCells.push(buildSlot(colIndex, false));
       } else {
         backCells.push(buildSlot(colIndex, true));
@@ -204,31 +198,40 @@ export const GridRow = memo(function GridRow({
         </div>
       )}
 
-      {isStaggered ? (
+      {isStaggered && staggeredGeometry ? (
         <div
           className="relative pb-1 w-full"
           data-staggered-interleaved="true"
-          style={{ minWidth: staggeredWidth }}
+          style={{ minWidth: staggeredGeometry.width }}
         >
           <div
             className="relative mx-auto"
             data-row-track="true"
-            style={{ width: staggeredWidth, height: staggeredHeight }}
+            style={{
+              width: staggeredGeometry.width,
+              height: staggeredGeometry.height,
+            }}
           >
-            {/* Back row (odd indices) rendered first in DOM order; neither row
-                wrapper sets z-index so hovering or highlighting a back bottle
-                lifts it cleanly above the front row. */}
+            {/* Back row (neck-facing positions) rendered first in DOM order;
+                neither row wrapper sets z-index so hovering or highlighting a
+                back bottle lifts it cleanly above the front row. */}
             <div
               className="absolute inset-bs-0 flex items-center"
               data-tier="back"
-              style={{ insetInlineStart: backOffsetLeftPx, gap: backGapPx }}
+              style={{
+                insetInlineStart: staggeredGeometry.backOffsetLeftPx,
+                gap: staggeredGeometry.backGapPx,
+              }}
             >
               {backCells}
             </div>
             <div
-              className="absolute inset-be-0 start-0 flex items-center"
+              className="absolute inset-be-0 flex items-center"
               data-tier="front"
-              style={{ gap: frontGapPx }}
+              style={{
+                insetInlineStart: staggeredGeometry.frontOffsetLeftPx,
+                gap: staggeredGeometry.frontGapPx,
+              }}
             >
               {frontCells}
             </div>

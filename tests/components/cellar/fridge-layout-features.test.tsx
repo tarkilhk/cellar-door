@@ -467,4 +467,239 @@ describe("Fridge layout features (Issues #3, #4, #5, #6)", () => {
     expect(tracks[3].className).toContain("w-fit");
     expect(tracks[3].querySelectorAll('[role="button"]')).toHaveLength(4);
   });
+
+  it("renders neck-first interleaved shelves as 5-front (even) + 6-back (odd) across grid, Pull button, top-down view, lists, and aria labels (#25)", () => {
+    const wall = makeWall();
+    const cab = makeCabinet({
+      id: "c-vz",
+      zoneId: "z-upper",
+      name: "Upper 1–4",
+      rows: 5,
+      cols: 11,
+      rowConfigs: [
+        { row: 0, label: "Champagne", layer: "Top", interleaved: true, leftOrientation: "neck" },
+        { row: 1, label: "Champagne", layer: "Bottom", stackedWithPrev: true, interleaved: true, leftOrientation: "base" },
+        { row: 2, label: "Custom 9", cols: 9, interleaved: true, leftOrientation: "base" },
+        { row: 3, label: "Eight Neck", cols: 8, interleaved: true, leftOrientation: "neck" },
+        { row: 4, label: "Two Deep", cols: 4, depth: 2 },
+      ],
+    });
+
+    // Include gaps and an individual orientation override on the neck-first shelf
+    const wines = [
+      makeWine({
+        id: "w-pos1-override",
+        cabinetId: "c-vz",
+        row: 0,
+        col: 0, // pos 1 (back row), manually overridden to base facing door
+        orientation: "base",
+        name: "Krug Grande Cuvée",
+      }),
+      makeWine({
+        id: "w-pos2",
+        cabinetId: "c-vz",
+        row: 0,
+        col: 1, // pos 2 (front row), default base facing door
+        orientation: null,
+        name: "Dom Pérignon",
+      }),
+      makeWine({
+        id: "w-pos11",
+        cabinetId: "c-vz",
+        row: 0,
+        col: 10, // pos 11 (back row), default neck facing door
+        orientation: null,
+        name: "Salon Le Mesnil",
+      }),
+    ];
+
+    const onPullShelf = vi.fn();
+
+    const { container } = render(
+      <TooltipProvider>
+        <DragDropProvider>
+          <ViewModeGrid
+            wallCabinets={[cab]}
+            selectedWall={wall}
+            walls={[wall]}
+            cabinets={[cab]}
+            displayWines={wines}
+            moveMode={false}
+            highlightedWineId={null}
+            allTags={[]}
+            onWineClick={vi.fn()}
+            onWineLongPress={vi.fn()}
+            onWineDrop={vi.fn()}
+            onSlotClick={vi.fn()}
+            onDepthSlotClick={vi.fn()}
+            onInterleavedShelfClick={onPullShelf}
+            onBulkZoneClick={vi.fn()}
+            onEnterEditMode={vi.fn()}
+            onWallChanges={vi.fn().mockResolvedValue(undefined)}
+            onWallsChanged={vi.fn().mockResolvedValue(undefined)}
+            onAddWine={vi.fn().mockResolvedValue(undefined)}
+          />
+        </DragDropProvider>
+      </TooltipProvider>
+    );
+
+    // Pull buttons: Top neck-first is 5+6, Bottom base-first is 6+5, 9-slot is 5+4, 8-slot is 4+4
+    const topPullBtn = screen.getByRole("button", {
+      name: /Pull out shelf 1 \(Top\) · Champagne \(5 front, 6 back\)/i,
+    });
+    expect(topPullBtn).toHaveTextContent("Pull 5+6");
+
+    const bottomPullBtn = screen.getByRole("button", {
+      name: /Pull out shelf 1 \(Bottom\) · Champagne \(6 front, 5 back\)/i,
+    });
+    expect(bottomPullBtn).toHaveTextContent("Pull 6+5");
+
+    const ninePullBtn = screen.getByRole("button", {
+      name: /Pull out shelf 2 · Custom 9 \(5 front, 4 back\)/i,
+    });
+    expect(ninePullBtn).toHaveTextContent("Pull 5+4");
+
+    const eightPullBtn = screen.getByRole("button", {
+      name: /Pull out shelf 3 · Eight Neck \(4 front, 4 back\)/i,
+    });
+    expect(eightPullBtn).toHaveTextContent("Pull 4+4");
+
+    // Inspect the staggered grid tiers for each interleaved row
+    const staggeredRows = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-staggered-interleaved="true"]')
+    );
+    expect(staggeredRows).toHaveLength(4); // Ordinary 2-deep row 4 is NOT staggered
+
+    const extractPositions = (tierEl: Element | null) =>
+      Array.from(tierEl?.querySelectorAll('[role="button"]') ?? []).map((btn) => {
+        const label = btn.getAttribute("aria-label") ?? "";
+        const match = label.match(/position (\d+)/i);
+        return match ? Number(match[1]) : -1;
+      });
+
+    // Row 0 (11 neck-first): front = 2,4,6,8,10; back = 1,3,5,7,9,11
+    const topFront = staggeredRows[0].querySelector<HTMLElement>('[data-tier="front"]');
+    const topBack = staggeredRows[0].querySelector<HTMLElement>('[data-tier="back"]');
+    expect(extractPositions(topFront)).toEqual([2, 4, 6, 8, 10]);
+    expect(extractPositions(topBack)).toEqual([1, 3, 5, 7, 9, 11]);
+    expect(topBack?.style.insetInlineStart).toBe("0px");
+    expect(topFront?.style.insetInlineStart).toBe("19px");
+
+    // Orientation override on pos 1 keeps it in the back row and preserves its override label without shifting others
+    const pos1Btn = topBack?.querySelectorAll('[role="button"]')[0];
+    expect(pos1Btn?.getAttribute("aria-label")).toBe(
+      "Krug Grande Cuvée, shelf 1 (Top) · Champagne, back row, position 1, base facing the door"
+    );
+    const pos2Btn = topFront?.querySelectorAll('[role="button"]')[0];
+    expect(pos2Btn?.getAttribute("aria-label")).toBe(
+      "Dom Pérignon, shelf 1 (Top) · Champagne, front row, position 2, base facing the door"
+    );
+
+    // Row 1 (11 base-first): front = 1,3,5,7,9,11; back = 2,4,6,8,10
+    expect(extractPositions(staggeredRows[1].querySelector('[data-tier="front"]'))).toEqual([
+      1, 3, 5, 7, 9, 11,
+    ]);
+    expect(extractPositions(staggeredRows[1].querySelector('[data-tier="back"]'))).toEqual([
+      2, 4, 6, 8, 10,
+    ]);
+
+    // Row 2 (9 base-first): front = 1,3,5,7,9; back = 2,4,6,8
+    expect(extractPositions(staggeredRows[2].querySelector('[data-tier="front"]'))).toEqual([
+      1, 3, 5, 7, 9,
+    ]);
+    expect(extractPositions(staggeredRows[2].querySelector('[data-tier="back"]'))).toEqual([
+      2, 4, 6, 8,
+    ]);
+
+    // Row 3 (8 neck-first): front = 2,4,6,8; back = 1,3,5,7
+    expect(extractPositions(staggeredRows[3].querySelector('[data-tier="front"]'))).toEqual([
+      2, 4, 6, 8,
+    ]);
+    expect(extractPositions(staggeredRows[3].querySelector('[data-tier="back"]'))).toEqual([
+      1, 3, 5, 7,
+    ]);
+
+    // Open the pull-out view for the 11-slot neck-first shelf
+    fireEvent.click(topPullBtn);
+    expect(onPullShelf).toHaveBeenCalledTimes(1);
+
+    render(
+      <InterleavedShelfView
+        open
+        onOpenChange={vi.fn()}
+        shelf={onPullShelf.mock.calls[0][2]}
+        sectionName="Upper 1–4"
+        wines={wines}
+      />
+    );
+
+    // Sheet description and top-down SVG accessible label agree on 5 front, 6 back
+    expect(screen.getByText(/Upper 1–4 — 5 front, 6 back/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole("img", {
+        name: /Top-down view of shelf with 5 front and 6 back positions/i,
+      })
+    ).toBeInTheDocument();
+
+    // Top-down SVG positions and coordinates: back = 1,3,5,7,9,11 at y=14; front = 2,4,6,8,10 at y=44
+    const svgFrontNodes = Array.from(
+      document.querySelectorAll<SVGGElement>('[data-topdown-tier="front"]')
+    );
+    const svgBackNodes = Array.from(
+      document.querySelectorAll<SVGGElement>('[data-topdown-tier="back"]')
+    );
+    expect(svgFrontNodes.map((el) => Number(el.dataset.topdownCol) + 1)).toEqual([
+      2, 4, 6, 8, 10,
+    ]);
+    expect(svgBackNodes.map((el) => Number(el.dataset.topdownCol) + 1)).toEqual([
+      1, 3, 5, 7, 9, 11,
+    ]);
+
+    const parseTranslate = (el: Element) => {
+      const m = (el.getAttribute("transform") ?? "").match(
+        /translate\(([\d.]+),\s*([\d.]+)\)/
+      );
+      return m ? { x: Number(m[1]), y: Number(m[2]) } : { x: -1, y: -1 };
+    };
+    // Back row sits near back wall (y=14), front row near front rail (y=44)
+    for (const el of svgBackNodes) expect(parseTranslate(el).y).toBe(14);
+    for (const el of svgFrontNodes) expect(parseTranslate(el).y).toBe(44);
+    // Horizontal x progresses strictly left-to-right across positions 1..11
+    const allByPos = Array.from({ length: 11 }, (_, col) =>
+      parseTranslate(document.querySelector(`[data-topdown-col="${col}"]`)!).x
+    );
+    for (let i = 1; i < allByPos.length; i++) {
+      expect(allByPos[i]).toBeGreaterThan(allByPos[i - 1]);
+    }
+    // Top-down accessible labels reflect real tier and bottle override
+    expect(
+      document.querySelector('[data-topdown-col="0"]')?.getAttribute("aria-label")
+    ).toBe("Krug Grande Cuvée, back row, position 1, base facing the door");
+    expect(
+      document.querySelector('[data-topdown-col="1"]')?.getAttribute("aria-label")
+    ).toBe("Dom Pérignon, front row, position 2, base facing the door");
+    expect(
+      document.querySelector('[data-topdown-col="2"]')?.getAttribute("aria-label")
+    ).toBe("Empty back row slot, position 3, neck facing the door");
+
+    // Front Row and Back Row lists agree on counts, orientation subtitles, and position numbers
+    const frontList = document.querySelector('[data-shelf-list="front"]');
+    const backList = document.querySelector('[data-shelf-list="back"]');
+    expect(frontList?.textContent).toContain("Front Row (1 / 5)");
+    expect(frontList?.textContent).toContain("base facing the door");
+    expect(
+      Array.from(frontList?.querySelectorAll("p, span") ?? [])
+        .map((el) => el.textContent?.trim())
+        .filter((t): t is string => !!t && /^Pos \d+$/.test(t))
+    ).toEqual(["Pos 2", "Pos 4", "Pos 6", "Pos 8", "Pos 10"]);
+
+    expect(backList?.textContent).toContain("Back Row (2 / 6)");
+    expect(backList?.textContent).toContain("neck facing the door");
+    expect(
+      Array.from(backList?.querySelectorAll("p, span") ?? [])
+        .map((el) => el.textContent?.trim())
+        .filter((t): t is string => !!t && /^Pos \d+$/.test(t))
+    ).toEqual(["Pos 1", "Pos 3", "Pos 5", "Pos 7", "Pos 9", "Pos 11"]);
+    expect(backList?.textContent).toContain("Base out");
+  });
 });
