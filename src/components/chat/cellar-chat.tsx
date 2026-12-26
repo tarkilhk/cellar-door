@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useCallback, useSyncExternalStore } from "react";
 import {
   MessageCircle,
   X,
@@ -20,7 +20,11 @@ import type { Wine } from "@/types/wine";
 import { CHAT_STREAM_ERROR } from "@/lib/ai/chat-prompt";
 import { useCheckout } from "@/hooks/use-checkout";
 import { TIER_FEATURE_BULLETS } from "@/lib/tier";
-import { setChatPanelOpen } from "./chat-open-store";
+import {
+  setChatPanelOpen,
+  subscribeChatFabSuppressed,
+  getChatFabSuppressed,
+} from "./chat-open-store";
 
 interface ChatMessage {
   role: "user" | "assistant";
@@ -49,6 +53,11 @@ function DraggableFab({ isOpen, onToggle }: { isOpen: boolean; onToggle: () => v
   const [dragging, setDragging] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const fabSuppressed = useSyncExternalStore(
+    subscribeChatFabSuppressed,
+    getChatFabSuppressed,
+    () => false
+  );
   const fabRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{
     startX: number;
@@ -134,6 +143,12 @@ function DraggableFab({ isOpen, onToggle }: { isOpen: boolean; onToggle: () => v
     if (!d?.moved) onToggle();
   }, [onToggle]);
 
+  // Hide the closed FAB while a page requests an unobstructed editing canvas
+  // (e.g. Cellar Edit Mode, where top-right controls sit beneath the default slot).
+  if (fabSuppressed && !isOpen) {
+    return null;
+  }
+
   // When dismissed: show a small, subtle mini-fab
   if (dismissed && !isOpen) {
     return (
@@ -143,7 +158,7 @@ function DraggableFab({ isOpen, onToggle }: { isOpen: boolean; onToggle: () => v
           sessionStorage.removeItem("cellar-chat-dismissed");
           onToggle();
         }}
-        className="fixed top-[calc(3.5rem+env(safe-area-inset-top)+0.75rem)] right-4 md:top-20 md:right-6 z-50 w-10 h-10 rounded-full flex items-center justify-center bg-muted/60 text-muted-foreground hover:bg-primary hover:text-primary-foreground transition-all duration-200 hover:scale-110 shadow-sm"
+        className="fixed top-[calc(3.5rem+env(safe-area-inset-top)+0.75rem)] right-4 md:top-20 md:right-6 z-40 w-10 h-10 rounded-full flex items-center justify-center bg-muted/60 text-muted-foreground hover:bg-primary hover:text-primary-foreground transition-all duration-200 hover:scale-110 shadow-sm"
         aria-label="Open chat"
       >
         <MessageCircle className="h-4 w-4" />
@@ -158,7 +173,12 @@ function DraggableFab({ isOpen, onToggle }: { isOpen: boolean; onToggle: () => v
       // FAB (the more frequent action). Users can drag this anywhere.
       // Mobile: sits below the header (3.5rem + safe-area + 0.75rem gap)
       // so it doesn't overlap the tier badge ("Cellar Pro") in the header.
-      className="fixed top-[calc(3.5rem+env(safe-area-inset-top)+0.75rem)] right-4 md:top-20 md:right-6 z-50"
+      // Closed FAB sits at z-40 (below z-50 popovers/dialogs); open close
+      // trigger promotes to z-50 alongside the chat panel.
+      className={cn(
+        "fixed top-[calc(3.5rem+env(safe-area-inset-top)+0.75rem)] right-4 md:top-20 md:right-6",
+        isOpen ? "z-50" : "z-40"
+      )}
       style={{ transform: `translate(${pos.x}px, ${pos.y}px)` }}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}

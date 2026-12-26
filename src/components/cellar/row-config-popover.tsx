@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Grid3X3, Archive, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -30,17 +31,28 @@ interface RowConfigPopoverProps {
   anchorRect?: DOMRect | null;
 }
 
-function computePosition(anchorRect: DOMRect | null | undefined): React.CSSProperties {
-  if (!anchorRect) return {};
+const MOBILE_NAV_BREAKPOINT = 768; // matches Tailwind md: (BottomNav is md:hidden)
+const MOBILE_BOTTOM_CLEARANCE = 72; // h-14 (56px) BottomNav + 16px breathing room
 
-  const popoverWidth = Math.min(300, Math.max(240, window.innerWidth - 16));
-  const popoverHeight = 360;
+function computePosition(
+  anchorRect: DOMRect | null | undefined,
+  measuredSize?: { width: number; height: number }
+): React.CSSProperties {
+  if (!anchorRect || typeof window === "undefined") return {};
+
   const pad = 8;
+  const bottomClearance =
+    window.innerWidth < MOBILE_NAV_BREAKPOINT ? MOBILE_BOTTOM_CLEARANCE : pad;
+  const popoverWidth =
+    measuredSize?.width ?? Math.min(320, Math.max(240, window.innerWidth - pad * 2));
+  const popoverHeight = measuredSize?.height ?? 360;
 
-  // On narrow screens center horizontally so the input is never clipped off-screen
+  // On narrow screens center horizontally so the inputs are never clipped off-screen
   if (window.innerWidth <= 480) {
-    const top = Math.max(pad, Math.min(anchorRect.bottom + 6, window.innerHeight - popoverHeight - pad));
-    return { top, left: Math.max(pad, (window.innerWidth - popoverWidth) / 2), width: popoverWidth };
+    const width = Math.min(340, window.innerWidth - pad * 2);
+    const maxTop = Math.max(pad, window.innerHeight - popoverHeight - bottomClearance);
+    const top = Math.max(pad, Math.min(anchorRect.bottom + 6, maxTop));
+    return { top, left: Math.max(pad, (window.innerWidth - width) / 2), width };
   }
 
   let left = anchorRect.right + pad;
@@ -48,11 +60,8 @@ function computePosition(anchorRect: DOMRect | null | undefined): React.CSSPrope
     left = Math.max(pad, anchorRect.left - popoverWidth - pad);
   }
 
-  let top = anchorRect.top;
-  if (top + popoverHeight > window.innerHeight - pad) {
-    top = Math.max(pad, window.innerHeight - popoverHeight - pad);
-  }
-  top = Math.max(pad, top);
+  const maxTop = Math.max(pad, window.innerHeight - popoverHeight - bottomClearance);
+  const top = Math.max(pad, Math.min(anchorRect.top, maxTop));
 
   return { top, left };
 }
@@ -78,32 +87,32 @@ export function RowConfigPopover({
     computePosition(anchorRect)
   );
 
-  useEffect(() => {
+  const reposition = useCallback(() => {
     if (!ref.current || !anchorRect) return;
     const rect = ref.current.getBoundingClientRect();
-    const pad = 8;
-
-    if (window.innerWidth <= 480) {
-      const width = Math.min(320, window.innerWidth - pad * 2);
-      const left = Math.max(pad, (window.innerWidth - width) / 2);
-      const top = Math.max(pad, Math.min(anchorRect.bottom + 6, window.innerHeight - rect.height - pad));
-      setPosition({ top, left, width });
-      return;
-    }
-
-    let left = anchorRect.right + pad;
-    if (left + rect.width > window.innerWidth - pad) {
-      left = Math.max(pad, anchorRect.left - rect.width - pad);
-    }
-
-    let top = anchorRect.top;
-    if (top + rect.height > window.innerHeight - pad) {
-      top = Math.max(pad, window.innerHeight - rect.height - pad);
-    }
-    top = Math.max(pad, top);
-
-    setPosition({ top, left });
+    if (rect.width === 0 && rect.height === 0) return;
+    setPosition(
+      computePosition(anchorRect, { width: rect.width, height: rect.height })
+    );
   }, [anchorRect]);
+
+  useEffect(() => {
+    reposition();
+    const el = ref.current;
+    if (!el) return;
+
+    const ro =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => reposition())
+        : null;
+    ro?.observe(el);
+    window.addEventListener("resize", reposition);
+
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", reposition);
+    };
+  }, [reposition]);
 
   useEffect(() => {
     function handleClick(e: MouseEvent) {
@@ -111,12 +120,19 @@ export function RowConfigPopover({
         onClose();
       }
     }
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        onClose();
+      }
+    }
     const timer = setTimeout(() => {
       document.addEventListener("mousedown", handleClick);
     }, 50);
+    document.addEventListener("keydown", handleKeyDown);
     return () => {
       clearTimeout(timer);
       document.removeEventListener("mousedown", handleClick);
+      document.removeEventListener("keydown", handleKeyDown);
     };
   }, [onClose]);
 
@@ -200,10 +216,12 @@ export function RowConfigPopover({
     });
   };
 
-  return (
+  const content = (
     <div
       ref={ref}
-      className="fixed z-50 bg-popover border border-border rounded-lg shadow-xl p-3 space-y-3 w-[290px] max-w-[calc(100vw-16px)] max-h-[80vh] overflow-y-auto animate-in fade-in zoom-in-95 duration-150"
+      role="dialog"
+      aria-label={`Shelf ${shelfNumber ?? rowIndex + 1} settings`}
+      className="fixed z-50 bg-popover border border-border rounded-lg shadow-xl p-3 space-y-3 w-[290px] max-w-[calc(100vw-16px)] max-h-[calc(100dvh-5.5rem)] md:max-h-[80vh] overflow-y-auto animate-in fade-in zoom-in-95 duration-150"
       style={position}
       onClick={(e) => e.stopPropagation()}
     >
@@ -545,4 +563,7 @@ export function RowConfigPopover({
       )}
     </div>
   );
+
+  if (typeof document === "undefined") return content;
+  return createPortal(content, document.body);
 }

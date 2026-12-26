@@ -26,6 +26,7 @@ import { EditModeView } from "@/components/cellar/edit-mode-view";
 import { ViewModeGrid } from "@/components/cellar/view-mode-grid";
 import { CellarDialogs } from "@/components/cellar/cellar-dialogs";
 import { FloatingModeIndicator } from "@/components/cellar/floating-mode-indicator";
+import { setChatFabSuppressed } from "@/components/chat/chat-open-store";
 import { OnboardingWizard, shouldShowOnboarding } from "@/components/onboarding/onboarding-wizard";
 import { useAuth } from "@/components/auth-provider";
 import { PeakingBanner } from "@/components/cellar/peaking-banner";
@@ -58,6 +59,13 @@ function CellarPageInner() {
       allTags: data.allTags,
     });
   }, [data.wines, data.cabinets, data.walls, data.allTags, setWineData]);
+
+  // Keep the global floating chat FAB out of the way while editing the cellar
+  // layout so it doesn't cover right-edge controls (e.g. temperature zone delete).
+  useEffect(() => {
+    setChatFabSuppressed(mode.editMode);
+    return () => setChatFabSuppressed(false);
+  }, [mode.editMode]);
 
   const [corkForkOpen, setCorkForkOpen] = useState(false);
   const [sommelierOpen, setSommelierOpen] = useState(false);
@@ -388,6 +396,7 @@ function CellarPageInner() {
         moveMode={mode.moveMode}
         editMode={mode.editMode}
         saving={mode.saving}
+        hidden={Boolean(mode.activeRowPopover)}
         onExitMoveMode={() => mode.setMoveMode(false)}
         onSaveEditMode={mode.handleSaveEditMode}
         onShowDiscardConfirm={mode.setShowDiscardConfirm}
