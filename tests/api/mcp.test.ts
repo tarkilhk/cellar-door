@@ -515,6 +515,17 @@ describe("Native MCP Server (Issue #2)", () => {
     expect(mismatchStore.body.result.isError).toBe(true);
     expect(mismatchStore.body.result.structuredContent.code).toBe("IDEMPOTENCY_CONFLICT");
 
+    // #7: unknown key inside nested shelf patch (colz instead of cols) must reject the whole patch
+    const badShelfPatch = await rpc("cd_mcp_full", "tools/call", {
+      name: "cellar_update_section",
+      arguments: {
+        sectionId: "sec_1",
+        shelves: [{ rowIndex: 0, label: "Must Not Apply", colz: 8 }],
+      },
+    });
+    expect(badShelfPatch.body.result.isError).toBe(true);
+    expect(badShelfPatch.body.result.structuredContent.code).toBe("INVALID_ARGUMENTS");
+
     // #23: consume rejects expectedCurrentLocation.depth mismatch without deleting or writing history
     const staleDepth = await rpc("cd_mcp_inv", "tools/call", {
       name: "cellar_consume_bottle",

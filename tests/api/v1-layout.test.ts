@@ -465,5 +465,53 @@ describe("REST API v1 Layout (Issue #1)", () => {
       { params: Promise.resolve({ id: lowerSection.id }) }
     );
     expect(conflictingRev.status).toBe(400);
+
+    // #18: Unmatched quotes and bare W/1 must be rejected (400)
+    for (const badHeader of ['"2', '2"', "W/2"]) {
+      const badHdrRes = await patchSection(
+        makeReq(`http://localhost/api/v1/layout/sections/${lowerSection.id}`, {
+          method: "PATCH",
+          headers: {
+            Authorization: "Bearer cd_layout_admin",
+            "Content-Type": "application/json",
+            "If-Match": badHeader,
+          },
+          body: JSON.stringify({ name: "Should Reject" }),
+        }),
+        { params: Promise.resolve({ id: lowerSection.id }) }
+      );
+      expect(badHdrRes.status).toBe(400);
+    }
+
+    // #7: String dryRun: "true" on REST PATCH must return 400 without persisting
+    const badDryRunRest = await patchSection(
+      makeReq(`http://localhost/api/v1/layout/sections/${lowerSection.id}`, {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer cd_layout_admin",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ name: "Must Not Persist", dryRun: "true" }),
+      }),
+      { params: Promise.resolve({ id: lowerSection.id }) }
+    );
+    expect(badDryRunRest.status).toBe(400);
+    expect(state.cabinets.find((c) => c.id === lowerSection.id)?.name).not.toBe("Must Not Persist");
+
+    // #7: Unknown key inside nested shelf patch (colz instead of cols) rejects the whole patch
+    const badNestedPatch = await patchSection(
+      makeReq(`http://localhost/api/v1/layout/sections/${lowerSection.id}`, {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer cd_layout_admin",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          shelves: [{ rowIndex: 0, label: "Should Not Apply", colz: 8 }],
+        }),
+      }),
+      { params: Promise.resolve({ id: lowerSection.id }) }
+    );
+    expect(badNestedPatch.status).toBe(400);
   });
 });

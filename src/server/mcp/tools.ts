@@ -40,6 +40,7 @@ import {
 import {
   checkSlotPlacementAvailable,
   lockCabinetForUpdate,
+  lockWineForUpdate,
   slotBoundsError,
 } from "@/server/wine-shared";
 import { wineHistoryData } from "@/server/wine-history-store";
@@ -59,6 +60,7 @@ import {
 } from "@/server/layout-api";
 import {
   checkIdempotencyReplay,
+  checkIdempotencyReplayInTx,
   hashIdempotentPayload,
   isUniqueConstraintError,
   recordIdempotencyInTx,
@@ -651,8 +653,40 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         rows: { type: "integer" },
         cols: { type: "integer" },
         depth: { type: "integer" },
-        storageRows: { type: "array", items: { type: "object" } },
-        shelves: { type: "array", items: { type: "object" } },
+        storageRows: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["row", "type", "capacity"],
+            properties: {
+              row: { type: "integer", minimum: 0 },
+              name: { type: "string" },
+              type: { type: "string", enum: ["bulk", "box"] },
+              capacity: { type: "integer", minimum: 1, maximum: 500 },
+              boxes: { type: "array", items: { type: "integer", minimum: 1 } },
+            },
+            additionalProperties: false,
+          },
+        },
+        shelves: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["rowIndex"],
+            properties: {
+              rowIndex: { type: "integer", minimum: 0 },
+              label: { type: ["string", "null"] },
+              layer: { type: ["string", "null"] },
+              stackedWithPrev: { type: "boolean" },
+              cols: { type: ["integer", "null"], minimum: 1, maximum: 20 },
+              depth: { type: ["integer", "null"], minimum: 1, maximum: 6 },
+              maxSize: { type: "string", enum: ["half", "standard", "magnum", "large"] },
+              interleaved: { type: "boolean" },
+              leftOrientation: { type: "string", enum: ["base", "neck"] },
+            },
+            additionalProperties: false,
+          },
+        },
         expectedRevision: { type: "integer" },
         dryRun: { type: "boolean", default: false },
       },
@@ -1213,9 +1247,38 @@ async function handleStoreBottle(
   const rawType = typeof args.type === "string" ? args.type.toLowerCase() : "red";
 
   try {
-    const payload = await prisma.$transaction(async (tx) => {
+    const txOut = await prisma.$transaction(async (tx) => {
       if (cabinetId) {
         await lockCabinetForUpdate(tx, cabinetId);
+      }
+
+      // Recheck idempotency AFTER acquiring the lock so simultaneous identical
+      // retries on a numbered slot replay the committed result instead of
+      // failing with SLOT_OCCUPIED (#10).
+      if (idemKey) {
+        const txReplay = await checkIdempotencyReplayInTx(
+          tx,
+          userId,
+          idemKey,
+          "MCP",
+          "cellar_store_bottle",
+          requestHash
+        );
+        if (txReplay.status === "hit") {
+          return {
+            replayed: true as const,
+            payload: txReplay.body as Record<string, unknown>,
+          };
+        }
+        if (txReplay.status === "mismatch") {
+          throw new McpTxAbort(
+            "Idempotency key was already used with a different request payload.",
+            "IDEMPOTENCY_CONFLICT"
+          );
+        }
+      }
+
+      if (cabinetId) {
         const liveCab = await tx.cabinet.findFirst({
           where: { id: cabinetId, userId },
         });
@@ -1293,26 +1356,22 @@ async function handleStoreBottle(
         });
       }
 
-      return resPayload;
+      return { replayed: false as const, payload: resPayload };
     });
 
-    return okResult(`Stored ${payload.name} [${payload.bottleSize}] at ${payload.location.fullText}.`, payload);
-  } catch (err) {
-    if (err instanceof McpTxAbort) {
-      const needsAlts =
-        err.code === "SLOT_OCCUPIED" ||
-        err.code === "BIN_FULL" ||
-        err.code === "INCOMPATIBLE_BOTTLE_SIZE";
-      const alternatives = needsAlts
-        ? await findFreeAlternatives(userId, cabinets, walls, bottleSize, cabinetId)
-        : undefined;
-      return errResult(err.messageText, {
-        code: err.code,
-        ...(err.details ?? {}),
-        ...(alternatives ? { alternatives } : {}),
-      });
+    if (txOut.replayed) {
+      return okResult(
+        "Replayed previously completed bottle store (idempotency hit).",
+        { replayed: true, ...txOut.payload }
+      );
     }
-    if (idemKey && isUniqueConstraintError(err)) {
+
+    return okResult(
+      `Stored ${txOut.payload.name} [${txOut.payload.bottleSize}] at ${txOut.payload.location.fullText}.`,
+      txOut.payload
+    );
+  } catch (err) {
+    if (idemKey && (err instanceof McpTxAbort || isUniqueConstraintError(err))) {
       const replay = await checkIdempotencyReplay(
         userId,
         idemKey,
@@ -1332,6 +1391,20 @@ async function handleStoreBottle(
           { code: "IDEMPOTENCY_CONFLICT" }
         );
       }
+    }
+    if (err instanceof McpTxAbort) {
+      const needsAlts =
+        err.code === "SLOT_OCCUPIED" ||
+        err.code === "BIN_FULL" ||
+        err.code === "INCOMPATIBLE_BOTTLE_SIZE";
+      const alternatives = needsAlts
+        ? await findFreeAlternatives(userId, cabinets, walls, bottleSize, cabinetId)
+        : undefined;
+      return errResult(err.messageText, {
+        code: err.code,
+        ...(err.details ?? {}),
+        ...(alternatives ? { alternatives } : {}),
+      });
     }
     throw err;
   }
@@ -1427,7 +1500,30 @@ async function handleMoveBottle(
 
   if (args.unplace === true) {
     try {
-      const payload = await prisma.$transaction(async (tx) => {
+      const txOut = await prisma.$transaction(async (tx) => {
+        // Lock the bottle row FIRST so concurrent moves/unplaces serialize.
+        await lockWineForUpdate(tx, bottleId);
+
+        if (idemKey) {
+          const txReplay = await checkIdempotencyReplayInTx(
+            tx,
+            userId,
+            idemKey,
+            "MCP",
+            "cellar_move_bottle",
+            requestHash
+          );
+          if (txReplay.status === "hit") {
+            return { replayed: true as const, payload: txReplay.body as Record<string, unknown> };
+          }
+          if (txReplay.status === "mismatch") {
+            throw new McpTxAbort(
+              "Idempotency key was already used with a different request payload.",
+              "IDEMPOTENCY_CONFLICT"
+            );
+          }
+        }
+
         const liveWine = await tx.wine.findFirst({ where: { id: bottleId, userId } });
         if (!liveWine) {
           throw new McpTxAbort(`Bottle '${bottleId}' not found.`, "NOT_FOUND");
@@ -1446,12 +1542,27 @@ async function handleMoveBottle(
             }
           );
         }
-        const updated = await tx.wine.update({
-          where: { id: bottleId },
-          data: { cabinetId: null, row: null, col: null, depth: 0, orientation: null },
-        });
+
+        const unplaceData = { cabinetId: null, row: null, col: null, depth: 0, orientation: null };
+        if (exp && typeof exp === "object" && typeof tx.wine.updateMany === "function") {
+          const expectedWhere: Record<string, unknown> = { id: bottleId, userId };
+          if (exp.cabinetId !== undefined) expectedWhere.cabinetId = exp.cabinetId;
+          if (exp.row !== undefined) expectedWhere.row = exp.row;
+          if (exp.col !== undefined) expectedWhere.col = exp.col;
+          if (exp.depth !== undefined) expectedWhere.depth = exp.depth;
+          const res = await tx.wine.updateMany({ where: expectedWhere, data: unplaceData });
+          if (res.count === 0) {
+            throw new McpTxAbort(
+              "Bottle location has changed since it was last read. Inspect the current state before retrying.",
+              "STALE_STATE"
+            );
+          }
+        } else {
+          await tx.wine.update({ where: { id: bottleId }, data: unplaceData });
+        }
+
         const resPayload = {
-          bottleId: updated.id,
+          bottleId,
           previousLocation,
           newLocation: describeWineLocation(
             { cabinetId: null, row: null, col: null, depth: 0, orientation: null },
@@ -1470,14 +1581,17 @@ async function handleMoveBottle(
             body: resPayload,
           });
         }
-        return resPayload;
+        return { replayed: false as const, payload: resPayload };
       });
-      return okResult(`Unplaced ${existing.name} (was at ${previousLocation.fullText}).`, payload);
-    } catch (err) {
-      if (err instanceof McpTxAbort) {
-        return errResult(err.messageText, { code: err.code, ...(err.details ?? {}) });
+      if (txOut.replayed) {
+        return okResult("Replayed previously completed move (idempotency hit).", {
+          replayed: true,
+          ...txOut.payload,
+        });
       }
-      if (idemKey && isUniqueConstraintError(err)) {
+      return okResult(`Unplaced ${existing.name} (was at ${previousLocation.fullText}).`, txOut.payload);
+    } catch (err) {
+      if (idemKey && (err instanceof McpTxAbort || isUniqueConstraintError(err))) {
         const replay = await checkIdempotencyReplay(
           userId,
           idemKey,
@@ -1497,6 +1611,9 @@ async function handleMoveBottle(
             { code: "IDEMPOTENCY_CONFLICT" }
           );
         }
+      }
+      if (err instanceof McpTxAbort) {
+        return errResult(err.messageText, { code: err.code, ...(err.details ?? {}) });
       }
       throw err;
     }
@@ -1592,8 +1709,32 @@ async function handleMoveBottle(
     requestedOrient !== undefined ? requestedOrient : null;
 
   try {
-    const payload = await prisma.$transaction(async (tx) => {
+    const txOut = await prisma.$transaction(async (tx) => {
+      // Lock the bottle row FIRST so two concurrent moves of the same bottle
+      // targeting different destination cabinets serialize cleanly.
+      await lockWineForUpdate(tx, bottleId);
       await lockCabinetForUpdate(tx, targetCab.id);
+
+      if (idemKey) {
+        const txReplay = await checkIdempotencyReplayInTx(
+          tx,
+          userId,
+          idemKey,
+          "MCP",
+          "cellar_move_bottle",
+          requestHash
+        );
+        if (txReplay.status === "hit") {
+          return { replayed: true as const, payload: txReplay.body as Record<string, unknown> };
+        }
+        if (txReplay.status === "mismatch") {
+          throw new McpTxAbort(
+            "Idempotency key was already used with a different request payload.",
+            "IDEMPOTENCY_CONFLICT"
+          );
+        }
+      }
+
       const liveCab = await tx.cabinet.findFirst({
         where: { id: targetCab.id, userId },
       });
@@ -1637,31 +1778,48 @@ async function handleMoveBottle(
         });
       }
 
-      const updated = await tx.wine.update({
-        where: { id: bottleId },
-        data: {
-          cabinetId: targetCab.id,
-          row: targetRow,
-          col: sr ? 0 : targetCol,
-          depth: sr ? 0 : targetDepth,
-          orientation: finalOrientation,
-        },
-      });
+      const destData = {
+        cabinetId: targetCab.id,
+        row: targetRow,
+        col: sr ? 0 : targetCol,
+        depth: sr ? 0 : targetDepth,
+        orientation: finalOrientation,
+      };
+
+      if (exp && typeof exp === "object" && typeof tx.wine.updateMany === "function") {
+        const expectedWhere: Record<string, unknown> = { id: bottleId, userId };
+        if (exp.cabinetId !== undefined) expectedWhere.cabinetId = exp.cabinetId;
+        if (exp.row !== undefined) expectedWhere.row = exp.row;
+        if (exp.col !== undefined) expectedWhere.col = exp.col;
+        if (exp.depth !== undefined) expectedWhere.depth = exp.depth;
+        const res = await tx.wine.updateMany({ where: expectedWhere, data: destData });
+        if (res.count === 0) {
+          throw new McpTxAbort(
+            "Bottle location has changed since it was last read. Inspect the current state before retrying.",
+            "STALE_STATE"
+          );
+        }
+      } else {
+        await tx.wine.update({
+          where: { id: bottleId },
+          data: destData,
+        });
+      }
 
       const newLocation = describeWineLocation(
         {
-          cabinetId: updated.cabinetId ?? null,
-          row: updated.row ?? null,
-          col: updated.col ?? null,
-          depth: updated.depth ?? 0,
-          orientation: (updated.orientation as BottleOrientation | null) ?? null,
+          cabinetId: destData.cabinetId,
+          row: destData.row,
+          col: destData.col,
+          depth: destData.depth,
+          orientation: destData.orientation,
         },
         cabinets,
         walls
       );
 
       const resPayload = {
-        bottleId: updated.id,
+        bottleId,
         name: existing.name,
         previousLocation,
         newLocation,
@@ -1679,26 +1837,19 @@ async function handleMoveBottle(
         });
       }
 
-      return resPayload;
+      return { replayed: false as const, payload: resPayload };
     });
 
-    return okResult(`Moved ${existing.name} to ${payload.newLocation.fullText}.`, payload);
-  } catch (err) {
-    if (err instanceof McpTxAbort) {
-      const needsAlts =
-        err.code === "SLOT_OCCUPIED" ||
-        err.code === "BIN_FULL" ||
-        err.code === "INCOMPATIBLE_BOTTLE_SIZE";
-      const alternatives = needsAlts
-        ? await findFreeAlternatives(userId, cabinets, walls, bottleSize, targetCab.id)
-        : undefined;
-      return errResult(err.messageText, {
-        code: err.code,
-        ...(err.details ?? {}),
-        ...(alternatives ? { alternatives } : {}),
+    if (txOut.replayed) {
+      return okResult("Replayed previously completed move (idempotency hit).", {
+        replayed: true,
+        ...txOut.payload,
       });
     }
-    if (idemKey && isUniqueConstraintError(err)) {
+
+    return okResult(`Moved ${existing.name} to ${txOut.payload.newLocation.fullText}.`, txOut.payload);
+  } catch (err) {
+    if (idemKey && (err instanceof McpTxAbort || isUniqueConstraintError(err))) {
       const replay = await checkIdempotencyReplay(
         userId,
         idemKey,
@@ -1718,6 +1869,20 @@ async function handleMoveBottle(
           { code: "IDEMPOTENCY_CONFLICT" }
         );
       }
+    }
+    if (err instanceof McpTxAbort) {
+      const needsAlts =
+        err.code === "SLOT_OCCUPIED" ||
+        err.code === "BIN_FULL" ||
+        err.code === "INCOMPATIBLE_BOTTLE_SIZE";
+      const alternatives = needsAlts
+        ? await findFreeAlternatives(userId, cabinets, walls, bottleSize, targetCab.id)
+        : undefined;
+      return errResult(err.messageText, {
+        code: err.code,
+        ...(err.details ?? {}),
+        ...(alternatives ? { alternatives } : {}),
+      });
     }
     throw err;
   }

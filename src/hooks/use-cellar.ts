@@ -16,12 +16,14 @@ import {
   createWall,
   editWall,
   removeWall,
+  saveWallLayout,
 } from "@/lib/data";
 import { useAuth } from "@/components/auth-provider";
 import {
   collectAllTags,
   collectLocations,
   filterUnfiledWines,
+  findOutOfBoundsWineIds,
   calcCellarStats,
 } from "@/lib/cellar-utils";
 import { toast } from "@/components/ui/custom-toast";
@@ -932,23 +934,55 @@ export function useCellar() {
           JSON.stringify(normalizedZones) !==
             JSON.stringify(normalizeWallZones(origWall.zones)));
 
-      if (wallChanged) {
-        await editWall(
-          selectedWallId,
-          { layoutMode: draftLayoutMode, zones: normalizedZones },
-          userId
-        );
-      }
-
       const changes = buildChanges(wallCabinets, selectedWallId);
-      // Apply section edits first (server checks expectedRevision and atomically
-      // unassigns any wines outside shrunk bounds inside its transaction so a
-      // revision conflict never unfiles bottles — Issue #15).
-      await handleSectionChanges(changes);
-      if (wallChanged) {
-        const freshWalls = await fetchWalls(userId);
-        setWalls(freshWalls);
-      }
+
+      // Attach exact confirmed displaced wine IDs per updated section and
+      // confirmed occupant IDs per deleted section so newly placed stock
+      // cannot be silently unfiled by a stale resize/delete (#9, #15, #20).
+      const draftById = new Map(draftSections.map((d) => [d.id, d]));
+      const cabById = new Map(wallCabinets.map((c) => [c.id, c]));
+
+      await saveWallLayout(
+        selectedWallId,
+        {
+          ...(wallChanged
+            ? {
+                wall: {
+                  layoutMode: draftLayoutMode,
+                  zones: normalizedZones,
+                  expectedRevision: origWall?.revision,
+                },
+              }
+            : {}),
+          deleted: changes.deleted.map((id) => ({
+            id,
+            expectedRevision: cabById.get(id)?.revision,
+            expectedOccupantIds: wines
+              .filter((w) => w.cabinetId === id)
+              .map((w) => w.id),
+          })),
+          updated: changes.updated.map((u) => {
+            const draft = draftById.get(u.id);
+            return {
+              ...u,
+              expectedDisplacedWineIds: draft
+                ? findOutOfBoundsWineIds(draft, wines)
+                : [],
+            };
+          }),
+          created: changes.created,
+        },
+        userId
+      );
+
+      const [freshWines, freshCabinets, freshWalls] = await Promise.all([
+        fetchWines(userId),
+        fetchCabinets(userId),
+        fetchWalls(userId),
+      ]);
+      setWines(freshWines);
+      setCabinets(freshCabinets);
+      setWalls(freshWalls);
       setEditMode(false);
     } catch (err) {
       toast.error(
@@ -956,6 +990,7 @@ export function useCellar() {
           ? err.message
           : "Failed to save layout changes. Reload and try again."
       );
+      void refreshData();
     } finally {
       setSaving(false);
     }
@@ -965,9 +1000,13 @@ export function useCellar() {
     draftLayoutMode,
     draftZones,
     wallCabinets,
+    draftSections,
+    wines,
     userId,
     buildChanges,
-    handleSectionChanges,
+    refreshData,
+    setWines,
+    setCabinets,
     setWalls,
     setEditMode,
   ]);

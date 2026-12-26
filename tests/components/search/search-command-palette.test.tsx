@@ -194,5 +194,24 @@ describe("SearchCommandPalette", () => {
     const input = await screen.findByPlaceholderText(/search wines/i);
     fireEvent.change(input, { target: { value: "renamed" } });
     expect(await screen.findByText("Caymus Renamed")).toBeInTheDocument();
+
+    // While a slow refresh is in flight on reopen, stale results are hidden/unselectable (#14)
+    searchState.open = false;
+    rerender(<SearchCommandPalette />);
+
+    let resolveSlow!: (v: unknown) => void;
+    vi.mocked(fetchWines).mockImplementationOnce(
+      () => new Promise((r) => { resolveSlow = r; }) as never
+    );
+    searchState.open = true;
+    rerender(<SearchCommandPalette />);
+
+    const slowInput = await screen.findByPlaceholderText(/search wines/i);
+    fireEvent.change(slowInput, { target: { value: "renamed" } });
+    expect(screen.queryByText("Caymus Renamed")).not.toBeInTheDocument();
+    expect(screen.getByText(/loading wines/i)).toBeInTheDocument();
+
+    resolveSlow([]);
+    expect(await screen.findByText(/no wines found/i)).toBeInTheDocument();
   });
 });

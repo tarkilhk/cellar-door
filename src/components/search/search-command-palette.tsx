@@ -30,6 +30,7 @@ export function SearchCommandPalette() {
   const [cabinets, setCabinets] = useState<Cabinet[]>([]);
   const [walls, setWalls] = useState<Wall[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [retryTick, setRetryTick] = useState(0);
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -38,11 +39,11 @@ export function SearchCommandPalette() {
 
   // Refresh wines + cabinets + walls each time the palette opens so moved,
   // renamed, or consumed bottles never display stale locations (Issue #14).
-  // lib/data.ts serves cached reads instantaneously when nothing mutated and
-  // invalidates automatically after every write.
+  // Stale matches are hidden/disabled while a refresh is in flight.
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
+    setRefreshing(true);
     setLoadFailed(false);
     Promise.all([
       fetchWines(userId),
@@ -55,6 +56,7 @@ export function SearchCommandPalette() {
         setCabinets(cabinetData);
         setWalls(wallData);
         setLoaded(true);
+        setRefreshing(false);
         setLoadFailed(false);
       })
       .catch(() => {
@@ -63,6 +65,7 @@ export function SearchCommandPalette() {
         setCabinets([]);
         setWalls([]);
         setLoaded(false);
+        setRefreshing(false);
         setLoadFailed(true);
       });
     return () => {
@@ -87,9 +90,9 @@ export function SearchCommandPalette() {
     }
   }, [open]);
 
-  // Search logic: AND across all tokens
+  // Search logic: AND across all tokens. Hide stale matches while refreshing (#14).
   const results = useMemo<SearchResult[]>(() => {
-    if (!query.trim()) return [];
+    if (refreshing || !query.trim()) return [];
 
     const tokens = query
       .toLowerCase()
@@ -222,13 +225,13 @@ export function SearchCommandPalette() {
               </p>
             )}
 
-            {!loadFailed && !loaded && query.trim() && (
+            {!loadFailed && (refreshing || !loaded) && query.trim() && (
               <p className="text-xs text-muted-foreground text-center py-6">
                 Loading wines…
               </p>
             )}
 
-            {loaded && query.trim() && results.length === 0 && (
+            {!refreshing && loaded && query.trim() && results.length === 0 && (
               <p className="text-xs text-muted-foreground text-center py-6">
                 No wines found for &ldquo;{query}&rdquo;
               </p>
@@ -289,7 +292,7 @@ export function SearchCommandPalette() {
           </div>
 
           {/* Footer with wine count */}
-          {loaded && (
+          {loaded && !refreshing && (
             <div className="border-t px-3 py-1.5 flex items-center justify-between text-[10px] text-muted-foreground">
               <span aria-live="polite">{wines.length} wines indexed</span>
               <div className="flex items-center gap-2">

@@ -78,20 +78,32 @@ export function calcDraftCapacity(
   return calcCabinetCapacity(draft);
 }
 
+/** Return IDs of wines in a draft section that fall outside the new bounds
+ *  (including bulk bottles with col=null when their row is removed — #9/#15). */
+export function findOutOfBoundsWineIds(
+  draft: { id: string; rows: number; cols: number; depth?: number; storageRows: StorageRow[]; rowConfigs?: RowConfig[]; isNew?: boolean },
+  wines: Wine[]
+): string[] {
+  if (draft.isNew) return [];
+  const cabinetWines = wines.filter((w) => w.cabinetId === draft.id);
+  const storageRowIndicesSet = new Set(draft.storageRows.map((sr) => sr.row));
+  return cabinetWines
+    .filter((w) => {
+      if (w.row === null) return false;
+      if (w.row >= draft.rows) return true;
+      if (storageRowIndicesSet.has(w.row)) return false;
+      if (w.col === null) return false;
+      const rowCols = getRowCols({ cols: draft.cols, rowConfigs: draft.rowConfigs }, w.row);
+      const rowDepth = getRowDepth({ depth: draft.depth ?? 1, rowConfigs: draft.rowConfigs }, w.row);
+      return w.col >= rowCols || (w.depth ?? 0) >= rowDepth;
+    })
+    .map((w) => w.id);
+}
+
 /** Count out-of-bounds wines in a draft section */
 export function countOutOfBounds(
   draft: { id: string; rows: number; cols: number; depth?: number; storageRows: StorageRow[]; rowConfigs?: RowConfig[]; isNew?: boolean },
   wines: Wine[]
 ): number {
-  if (draft.isNew) return 0;
-  const cabinetWines = wines.filter((w) => w.cabinetId === draft.id);
-  const storageRowIndicesSet = new Set(draft.storageRows.map((sr) => sr.row));
-  return cabinetWines.filter((w) => {
-    if (w.row === null || w.col === null) return false;
-    if (w.row >= draft.rows) return true;
-    if (storageRowIndicesSet.has(w.row)) return false;
-    const rowCols = getRowCols({ cols: draft.cols, rowConfigs: draft.rowConfigs }, w.row);
-    const rowDepth = getRowDepth({ depth: draft.depth ?? 1, rowConfigs: draft.rowConfigs }, w.row);
-    return w.col >= rowCols || (w.depth ?? 0) >= rowDepth;
-  }).length;
+  return findOutOfBoundsWineIds(draft, wines).length;
 }

@@ -9,6 +9,7 @@ import { prisma } from "@/lib/db";
 import {
   deleteSectionLayout,
   inspectLayout,
+  parseDryRunInput,
   parseExpectedRevisionInput,
   updateSectionLayout,
   type SectionUpdatePayload,
@@ -56,7 +57,9 @@ export async function PATCH(
   }
 
   const { searchParams } = new URL(request.url);
-  const dryRun = body.dryRun === true || searchParams.get("dryRun") === "true";
+  const parsedDryRun = parseDryRunInput(body.dryRun, searchParams.get("dryRun"));
+  if (!parsedDryRun.ok) return apiError(parsedDryRun.error, 400);
+  const dryRun = parsedDryRun.dryRun;
   const parsedRev = parseExpectedRevisionInput(
     request.headers.get("If-Match"),
     body.expectedRevision
@@ -94,7 +97,9 @@ export async function DELETE(
   const { id } = await params;
 
   const { searchParams } = new URL(request.url);
-  const dryRun = searchParams.get("dryRun") === "true";
+  const parsedDryRun = parseDryRunInput(undefined, searchParams.get("dryRun"));
+  if (!parsedDryRun.ok) return apiError(parsedDryRun.error, 400);
+  const dryRun = parsedDryRun.dryRun;
   const parsedRev = parseExpectedRevisionInput(request.headers.get("If-Match"));
   if (!parsedRev.ok) return apiError(parsedRev.error, 400);
   const expectedRevision = parsedRev.revision;

@@ -7,6 +7,7 @@ import {
 } from "@/lib/api-auth";
 import {
   createSectionLayout,
+  parseDryRunInput,
   type SectionCreatePayload,
 } from "@/server/layout-api";
 import { hashIdempotentPayload } from "@/server/idempotency";
@@ -34,7 +35,9 @@ export async function POST(
   }
 
   const { searchParams } = new URL(request.url);
-  const dryRun = body.dryRun === true || searchParams.get("dryRun") === "true";
+  const parsedDryRun = parseDryRunInput(body.dryRun, searchParams.get("dryRun"));
+  if (!parsedDryRun.ok) return apiError(parsedDryRun.error, 400);
+  const dryRun = parsedDryRun.dryRun;
   const idemKey = request.headers.get("Idempotency-Key")?.trim();
   const idemPath = `/api/v1/layout/walls/${wallId}/sections`;
 

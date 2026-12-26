@@ -112,6 +112,12 @@ export async function POST(request: NextRequest) {
       if (boundsError) return apiError(boundsError, 400);
     }
 
+    const effectiveBottleSize =
+      typeof body.bottleSize === "string" &&
+      ["half", "standard", "magnum", "large"].includes(body.bottleSize)
+        ? body.bottleSize
+        : "standard";
+
     const createResult = await runInCabinetTx(resolvedCabinetId, async (tx) => {
       if (resolvedCabinetId) {
         const liveCabinet = await tx.cabinet.findFirst({
@@ -128,12 +134,17 @@ export async function POST(request: NextRequest) {
           row: reqRow,
           col: reqCol,
           depth: reqDepth,
-          checkFit: false,
+          bottleSize: effectiveBottleSize,
+          checkFit: true,
         });
         if (!check.ok) {
           return {
             ok: false as const,
-            status: check.code === "OUT_OF_BOUNDS" ? 400 : 409,
+            status:
+              check.code === "OUT_OF_BOUNDS" ||
+              check.code === "INCOMPATIBLE_BOTTLE_SIZE"
+                ? 400
+                : 409,
             code: check.code,
             error: check.error,
           };

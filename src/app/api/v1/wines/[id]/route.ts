@@ -9,8 +9,10 @@ import {
 import { serializeWine } from "@/lib/api-serialize";
 import {
   checkSlotPlacementAvailable,
+  lockCabinetForUpdate,
+  lockWineForUpdate,
   propagateSharedFields,
-  runInCabinetTx,
+  runInInteractiveTx,
   sharedFieldPatch,
   slotBoundsError,
 } from "@/server/wine-shared";
@@ -170,46 +172,92 @@ export async function PUT(
       ...aiUpdates,
     } as import("@/generated/prisma/client").Prisma.WineUpdateInput;
 
-    const updateResult = await runInCabinetTx(
-      locationChanged ? effectiveCabinetId : null,
-      async (tx) => {
-        if (locationChanged && effectiveCabinetId) {
-          const liveCabinet = await tx.cabinet.findFirst({
-            where: { id: effectiveCabinetId, userId: user.id },
-          });
-          if (changingCabinet && !liveCabinet) {
-            return {
-              ok: false as const,
-              status: 403,
-              error: "Cabinet not found or not owned by you.",
-            };
-          }
-          if (liveCabinet) {
-            const check = await checkSlotPlacementAvailable(tx, user.id, liveCabinet, {
-              row: mergedRow,
-              col: mergedCol,
-              depth: mergedDepth,
-              excludeWineId: id,
-              checkFit: false,
+    const placementOrSizeChanged =
+      locationChanged || body.bottleSize !== undefined;
+
+    const updateResult = placementOrSizeChanged
+      ? await runInInteractiveTx(async (tx) => {
+          // Lock the wine row FIRST so concurrent partial PUTs (e.g. row=1 and
+          // col=1) merge against live coordinates and cannot double-book (#8).
+          await lockWineForUpdate(tx, id);
+          const liveExisting =
+            (await tx.wine.findFirst({ where: { id, userId: user.id } })) ??
+            existing;
+
+          const liveCabId =
+            body.cabinetId !== undefined
+              ? (body.cabinetId as string | null)
+              : liveExisting.cabinetId;
+          const liveRow =
+            body.row !== undefined
+              ? body.row != null
+                ? Number(body.row)
+                : null
+              : liveExisting.row;
+          const liveCol =
+            body.col !== undefined
+              ? body.col != null
+                ? Number(body.col)
+                : null
+              : liveExisting.col;
+          const liveDepth =
+            body.depth !== undefined
+              ? body.depth != null
+                ? Number(body.depth)
+                : null
+              : liveExisting.depth;
+          const liveBottleSize =
+            typeof body.bottleSize === "string" &&
+            ["half", "standard", "magnum", "large"].includes(body.bottleSize)
+              ? body.bottleSize
+              : liveExisting.bottleSize || "standard";
+
+          if (liveCabId) {
+            await lockCabinetForUpdate(tx, liveCabId);
+            const liveCabinet = await tx.cabinet.findFirst({
+              where: { id: liveCabId, userId: user.id },
             });
-            if (!check.ok) {
+            if (changingCabinet && !liveCabinet) {
               return {
                 ok: false as const,
-                status: check.code === "OUT_OF_BOUNDS" ? 400 : 409,
-                code: check.code,
-                error: check.error,
+                status: 403,
+                error: "Cabinet not found or not owned by you.",
               };
             }
+            if (liveCabinet) {
+              const check = await checkSlotPlacementAvailable(tx, user.id, liveCabinet, {
+                row: liveRow,
+                col: liveCol,
+                depth: liveDepth,
+                bottleSize: liveBottleSize,
+                excludeWineId: id,
+                checkFit: true,
+              });
+              if (!check.ok) {
+                return {
+                  ok: false as const,
+                  status:
+                    check.code === "OUT_OF_BOUNDS" ||
+                    check.code === "INCOMPATIBLE_BOTTLE_SIZE"
+                      ? 400
+                      : 409,
+                  code: check.code,
+                  error: check.error,
+                };
+              }
+            }
           }
-        }
 
-        const updated = await tx.wine.update({
-          where: { id },
-          data: updatePayload,
-        });
-        return { ok: true as const, wine: updated };
-      }
-    );
+          const updated = await tx.wine.update({
+            where: { id },
+            data: updatePayload,
+          });
+          return { ok: true as const, wine: updated };
+        })
+      : {
+          ok: true as const,
+          wine: await prisma.wine.update({ where: { id }, data: updatePayload }),
+        };
 
     if (!updateResult.ok) {
       return apiError(updateResult.error, updateResult.status, {

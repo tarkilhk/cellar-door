@@ -76,8 +76,8 @@ export interface IdempotencySpec {
 
 /**
  * Strictly parse `If-Match` header and/or `expectedRevision` body field (Issue #18).
- * Accepts optional weak prefix `W/` and optional quotes around a positive integer,
- * rejects malformed values, and rejects header/body disagreement with 400.
+ * Accepts matched-quote strong/weak ETags (`"3"`, `W/"3"`) or bare integers (`3`),
+ * rejects malformed values (`"1`, `1"`, `W/1`, `abc`), and rejects header/body disagreement.
  */
 export function parseExpectedRevisionInput(
   ifMatchHeader: string | null,
@@ -86,14 +86,14 @@ export function parseExpectedRevisionInput(
   let headerRev: number | undefined;
   if (ifMatchHeader !== null) {
     const trimmed = ifMatchHeader.trim();
-    const m = /^(?:W\/)?"?(\d+)"?$/.exec(trimmed);
+    const m = /^(?:(?:W\/)?"(\d+)"|(\d+))$/.exec(trimmed);
     if (!m) {
       return {
         ok: false,
-        error: `Invalid If-Match header '${ifMatchHeader}'. Expected an integer revision (e.g. "3" or W/"3").`,
+        error: `Invalid If-Match header '${ifMatchHeader}'. Expected an integer revision (e.g. "3", W/"3", or 3).`,
       };
     }
-    headerRev = Number(m[1]);
+    headerRev = Number(m[1] ?? m[2]);
     if (!Number.isSafeInteger(headerRev)) {
       return { ok: false, error: `Invalid If-Match revision '${ifMatchHeader}'.` };
     }
@@ -124,6 +124,41 @@ export function parseExpectedRevisionInput(
   return { ok: true, revision: bodyRev ?? headerRev };
 }
 
+/**
+ * Strictly parse `dryRun` from JSON body and/or query string before any layout
+ * mutation (Issue #7): rejects non-boolean body values like `dryRun: "true"`.
+ */
+export function parseDryRunInput(
+  bodyDryRun: unknown,
+  queryDryRun: string | null
+): { ok: true; dryRun: boolean } | { ok: false; error: string } {
+  let bodyVal: boolean | undefined;
+  if (bodyDryRun !== undefined) {
+    if (typeof bodyDryRun !== "boolean") {
+      return { ok: false, error: "Field 'dryRun' must be a boolean (true or false)." };
+    }
+    bodyVal = bodyDryRun;
+  }
+  let queryVal: boolean | undefined;
+  if (queryDryRun !== null) {
+    if (queryDryRun === "true") queryVal = true;
+    else if (queryDryRun === "false") queryVal = false;
+    else {
+      return {
+        ok: false,
+        error: "Query parameter 'dryRun' must be 'true' or 'false'.",
+      };
+    }
+  }
+  if (bodyVal !== undefined && queryVal !== undefined && bodyVal !== queryVal) {
+    return {
+      ok: false,
+      error: "Conflicting 'dryRun' values between query parameter and request body.",
+    };
+  }
+  return { ok: true, dryRun: bodyVal ?? queryVal ?? false };
+}
+
 class LayoutTxAbort extends Error {
   constructor(public readonly result: LayoutOpResult<never>) {
     super(result.ok ? "" : result.error);
@@ -135,13 +170,9 @@ async function lockWallForUpdate(
   wallId: string
 ): Promise<void> {
   if (typeof tx.$queryRaw === "function") {
-    try {
-      await (tx.$queryRaw as (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>)`
-        SELECT id FROM "Wall" WHERE id = ${wallId} FOR UPDATE
-      `;
-    } catch {
-      // Ignore if mock/non-PG driver does not support FOR UPDATE
-    }
+    await (tx.$queryRaw as (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>)`
+      SELECT id FROM "Wall" WHERE id = ${wallId} FOR UPDATE
+    `;
   }
 }
 
@@ -1350,10 +1381,34 @@ export async function updateSectionLayout(
 
   // Apply targeted per-shelf patches cleanly by stable rowIndex
   if (Array.isArray(input.shelves) && input.shelves.length > 0) {
+    const ALLOWED_SHELF_PATCH_KEYS = new Set([
+      "rowIndex",
+      "label",
+      "layer",
+      "stackedWithPrev",
+      "cols",
+      "depth",
+      "maxSize",
+      "interleaved",
+      "leftOrientation",
+    ]);
     const cfgMap = new Map<number, RowConfig>(nextRowConfigs.map((rc) => [rc.row, { ...rc }]));
     const sizeMap = new Map<number, BottleSize>(nextRowSizes.map((rs) => [rs.row, rs.maxSize]));
 
-    for (const patch of input.shelves) {
+    for (let i = 0; i < input.shelves.length; i++) {
+      const patch = input.shelves[i];
+      if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+        return { ok: false, status: 400, error: `shelves[${i}] must be an object.` };
+      }
+      for (const k of Object.keys(patch as unknown as Record<string, unknown>)) {
+        if (!ALLOWED_SHELF_PATCH_KEYS.has(k)) {
+          return {
+            ok: false,
+            status: 400,
+            error: `Unknown shelf patch field 'shelves[${i}].${k}'.`,
+          };
+        }
+      }
       if (
         !Number.isInteger(patch.rowIndex) ||
         patch.rowIndex < 0 ||

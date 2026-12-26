@@ -182,27 +182,27 @@ export function EditModeView({
               <button
                 type="button"
                 className={cn(
-                  "flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium transition-colors",
+                  "flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium transition-colors",
                   !isVertical
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-muted/40 text-muted-foreground hover:bg-muted"
+                    ? "bg-primary/15 text-foreground"
+                    : "bg-muted/30 text-muted-foreground hover:bg-muted"
                 )}
                 onClick={() => onChangeLayoutMode("grid")}
               >
-                <Columns3 className="h-3.5 w-3.5" />
+                <Columns3 className="h-3.5 w-3.5 text-primary" />
                 Side by side
               </button>
               <button
                 type="button"
                 className={cn(
-                  "flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border-l border-border transition-colors",
+                  "flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium border-l border-border transition-colors",
                   isVertical
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-muted/40 text-muted-foreground hover:bg-muted"
+                    ? "bg-amber-500/15 text-foreground"
+                    : "bg-muted/30 text-muted-foreground hover:bg-muted"
                 )}
                 onClick={() => onChangeLayoutMode("vertical")}
               >
-                <Rows3 className="h-3.5 w-3.5" />
+                <Rows3 className="h-3.5 w-3.5 text-amber-500" />
                 Vertical stack
               </button>
             </div>

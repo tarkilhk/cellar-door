@@ -103,22 +103,60 @@ export function slotBoundsError(
 }
 
 /**
- * Serialize concurrent placement, resize, and delete operations on one cabinet
- * using a row-level lock inside a Prisma transaction (no-op in mocked tests).
+ * Serialize concurrent operations on one cabinet using a row-level lock inside
+ * a Prisma interactive transaction. Only skipped in unit-test mocks that do not
+ * implement `$queryRaw`.
  */
 export async function lockCabinetForUpdate(
   tx: { $queryRaw?: unknown },
   cabinetId: string
 ): Promise<void> {
   if (typeof tx.$queryRaw === "function") {
-    try {
-      await (tx.$queryRaw as (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>)`
-        SELECT id FROM "Cabinet" WHERE id = ${cabinetId} FOR UPDATE
-      `;
-    } catch {
-      // Ignore if mock/non-PG driver does not support FOR UPDATE
-    }
+    await (tx.$queryRaw as (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>)`
+      SELECT id FROM "Cabinet" WHERE id = ${cabinetId} FOR UPDATE
+    `;
   }
+}
+
+/**
+ * Serialize concurrent partial edits / moves on one bottle using a row-level
+ * lock inside a Prisma interactive transaction.
+ */
+export async function lockWineForUpdate(
+  tx: { $queryRaw?: unknown },
+  wineId: string
+): Promise<void> {
+  if (typeof tx.$queryRaw === "function") {
+    await (tx.$queryRaw as (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>)`
+      SELECT id FROM "Wine" WHERE id = ${wineId} FOR UPDATE
+    `;
+  }
+}
+
+/**
+ * Run a mutation inside a Prisma interactive transaction.
+ * Falls back to direct execution only when unit-test mocks stub `$transaction`
+ * as a non-interactive array passthrough.
+ */
+export async function runInInteractiveTx<T>(
+  fn: (tx: typeof prisma) => Promise<T>
+): Promise<T> {
+  if (typeof prisma.$transaction !== "function") {
+    return fn(prisma);
+  }
+  let ran = false;
+  const result = await prisma.$transaction(async (tx) => {
+    ran = true;
+    const txClient =
+      tx && typeof (tx as unknown as typeof prisma).wine?.findFirst === "function"
+        ? (tx as unknown as typeof prisma)
+        : prisma;
+    return fn(txClient);
+  });
+  if (!ran) {
+    return fn(prisma);
+  }
+  return result;
 }
 
 /**
@@ -130,23 +168,13 @@ export async function runInCabinetTx<T>(
   cabinetId: string | null | undefined,
   fn: (tx: typeof prisma) => Promise<T>
 ): Promise<T> {
-  if (!cabinetId || typeof prisma.$transaction !== "function") {
+  if (!cabinetId) {
     return fn(prisma);
   }
-  let ran = false;
-  const result = await prisma.$transaction(async (tx) => {
-    ran = true;
-    const txClient =
-      tx && typeof (tx as unknown as typeof prisma).cabinet?.findFirst === "function"
-        ? (tx as unknown as typeof prisma)
-        : prisma;
-    await lockCabinetForUpdate(txClient, cabinetId);
-    return fn(txClient);
+  return runInInteractiveTx(async (tx) => {
+    await lockCabinetForUpdate(tx, cabinetId);
+    return fn(tx);
   });
-  if (!ran) {
-    return fn(prisma);
-  }
-  return result;
 }
 
 export type SlotPlacementCheck =

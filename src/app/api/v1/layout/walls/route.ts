@@ -5,7 +5,11 @@ import {
   apiError,
   corsHeaders,
 } from "@/lib/api-auth";
-import { createWallLayout, type WallCreatePayload } from "@/server/layout-api";
+import {
+  createWallLayout,
+  parseDryRunInput,
+  type WallCreatePayload,
+} from "@/server/layout-api";
 import { hashIdempotentPayload } from "@/server/idempotency";
 
 export async function OPTIONS() {
@@ -32,7 +36,9 @@ export async function POST(request: NextRequest) {
   }
 
   const { searchParams } = new URL(request.url);
-  const dryRun = body.dryRun === true || searchParams.get("dryRun") === "true";
+  const parsedDryRun = parseDryRunInput(body.dryRun, searchParams.get("dryRun"));
+  if (!parsedDryRun.ok) return apiError(parsedDryRun.error, 400);
+  const dryRun = parsedDryRun.dryRun;
   const idemKey = request.headers.get("Idempotency-Key")?.trim();
 
   const result = await createWallLayout(

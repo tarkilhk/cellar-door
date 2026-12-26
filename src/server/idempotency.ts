@@ -36,7 +36,12 @@ export function hashIdempotentPayload(payload: unknown): string {
     .digest("hex");
 }
 
-export async function checkIdempotencyReplay(
+export async function checkIdempotencyReplayInTx(
+  tx: {
+    apiIdempotencyKey?: {
+      findUnique?: typeof prisma.apiIdempotencyKey.findUnique;
+    };
+  },
   userId: string,
   key: string | null | undefined,
   method: string,
@@ -45,7 +50,9 @@ export async function checkIdempotencyReplay(
 ): Promise<IdempotencyLookup> {
   const clean = key?.trim();
   if (!clean) return { status: "miss" };
-  const hit = await prisma.apiIdempotencyKey.findUnique({
+  const findUnique = tx.apiIdempotencyKey?.findUnique;
+  if (typeof findUnique !== "function") return { status: "miss" };
+  const hit = await findUnique({
     where: {
       userId_key_method_path: {
         userId,
@@ -65,6 +72,16 @@ export async function checkIdempotencyReplay(
     statusCode: hit.statusCode,
     body: hit.response,
   };
+}
+
+export async function checkIdempotencyReplay(
+  userId: string,
+  key: string | null | undefined,
+  method: string,
+  path: string,
+  requestHash?: string
+): Promise<IdempotencyLookup> {
+  return checkIdempotencyReplayInTx(prisma, userId, key, method, path, requestHash);
 }
 
 /**

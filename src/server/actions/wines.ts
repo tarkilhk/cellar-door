@@ -23,7 +23,10 @@ import {
   propagateSharedFields,
   slotBoundsError,
   checkSlotPlacementAvailable,
+  lockCabinetForUpdate,
+  lockWineForUpdate,
   runInCabinetTx,
+  runInInteractiveTx,
 } from "@/server/wine-shared";
 import { wineHistoryData } from "@/server/wine-history-store";
 
@@ -146,6 +149,10 @@ export async function addWine(input: AddWineInput): Promise<Wine | DuplicateWine
     if (cached?.ratings) aiRatings = cached.ratings;
   }
 
+  const effectiveAddSize = VALID_BOTTLE_SIZES.includes(input.bottleSize ?? "")
+    ? input.bottleSize!
+    : "standard";
+
   const wine = await runInCabinetTx(input.cabinetId, async (tx) => {
     if (input.cabinetId) {
       const liveCabinet = await tx.cabinet.findFirst({
@@ -158,7 +165,8 @@ export async function addWine(input: AddWineInput): Promise<Wine | DuplicateWine
         row: input.row,
         col: input.col,
         depth: input.depth ?? 0,
-        checkFit: false,
+        bottleSize: effectiveAddSize,
+        checkFit: true,
       });
       if (!check.ok) throw new Error(check.error);
     }
@@ -397,7 +405,7 @@ export async function updateWine(
   // (avg ~63 KB) out of Postgres on every edit, move, and place.
   const existing = await prisma.wine.findFirst({
     where: { id: wineId, userId: uid },
-    select: { id: true, cabinetId: true, row: true, col: true, depth: true, name: true, winery: true, vintage: true },
+    select: { id: true, cabinetId: true, row: true, col: true, depth: true, bottleSize: true, name: true, winery: true, vintage: true },
   });
   if (!existing) {
     throw new Error("Unauthorized");
@@ -498,42 +506,72 @@ export async function updateWine(
     }),
   };
 
-  const locationChanged =
+  const placementOrSizeChanged =
     data.cabinetId !== undefined ||
     data.row !== undefined ||
     data.col !== undefined ||
-    data.depth !== undefined;
-  const mergedRow = data.row !== undefined ? data.row : existing.row;
-  const mergedCol = data.col !== undefined ? data.col : existing.col;
-  const mergedDepth = data.depth !== undefined ? data.depth : existing.depth;
+    data.depth !== undefined ||
+    data.bottleSize !== undefined;
 
-  const wine = await runInCabinetTx(
-    locationChanged ? effectiveCabinetId : null,
-    async (tx) => {
-      if (locationChanged && effectiveCabinetId) {
-        const liveCabinet = await tx.cabinet.findFirst({
-          where: { id: effectiveCabinetId, userId: uid },
-        });
-        if (data.cabinetId !== undefined && data.cabinetId !== null && !liveCabinet) {
-          throw new Error("Cabinet not found or not owned by you");
-        }
-        if (liveCabinet) {
-          const check = await checkSlotPlacementAvailable(tx, uid, liveCabinet, {
-            row: mergedRow,
-            col: mergedCol,
-            depth: mergedDepth,
-            excludeWineId: wineId,
-            checkFit: false,
+  const wine = placementOrSizeChanged
+    ? await runInInteractiveTx(async (tx) => {
+        // Serialize concurrent partial edits to the same bottle BEFORE reading
+        // and merging coordinates so two partial patches (e.g. row=1 & col=1)
+        // cannot both validate stale snapshots and double-book a slot (#8).
+        await lockWineForUpdate(tx, wineId);
+        const liveExisting =
+          (await tx.wine.findFirst({
+            where: { id: wineId, userId: uid },
+            select: {
+              id: true,
+              cabinetId: true,
+              row: true,
+              col: true,
+              depth: true,
+              bottleSize: true,
+            },
+          })) ?? existing;
+
+        const liveCabId =
+          data.cabinetId !== undefined ? data.cabinetId : liveExisting.cabinetId;
+        const mergedRow = data.row !== undefined ? data.row : liveExisting.row;
+        const mergedCol = data.col !== undefined ? data.col : liveExisting.col;
+        const mergedDepth =
+          data.depth !== undefined ? data.depth : liveExisting.depth;
+        const mergedSize =
+          data.bottleSize !== undefined && VALID_BOTTLE_SIZES.includes(data.bottleSize)
+            ? data.bottleSize
+            : ((liveExisting as { bottleSize?: string }).bottleSize || "standard");
+
+        if (liveCabId) {
+          await lockCabinetForUpdate(tx, liveCabId);
+          const liveCabinet = await tx.cabinet.findFirst({
+            where: { id: liveCabId, userId: uid },
           });
-          if (!check.ok) throw new Error(check.error);
+          if (data.cabinetId !== undefined && data.cabinetId !== null && !liveCabinet) {
+            throw new Error("Cabinet not found or not owned by you");
+          }
+          if (liveCabinet) {
+            const check = await checkSlotPlacementAvailable(tx, uid, liveCabinet, {
+              row: mergedRow,
+              col: mergedCol,
+              depth: mergedDepth,
+              bottleSize: mergedSize,
+              excludeWineId: wineId,
+              checkFit: true,
+            });
+            if (!check.ok) throw new Error(check.error);
+          }
         }
-      }
-      return tx.wine.update({
+        return tx.wine.update({
+          where: { id: wineId },
+          data: updateData as Prisma.WineUpdateInput,
+        });
+      })
+    : await prisma.wine.update({
         where: { id: wineId },
         data: updateData as Prisma.WineUpdateInput,
       });
-    }
-  );
 
   // Propagate wine-level metadata to the user's other bottles of the same wine.
   // A patch is empty when only bottle-specific fields changed (location, notes).
@@ -589,8 +627,15 @@ export async function moveWine(
     assertSlotInBounds(cabinet, row, col, depth);
   }
 
-  const wine = await runInCabinetTx(cabinetId, async (tx) => {
+  const wine = await runInInteractiveTx(async (tx) => {
+    await lockWineForUpdate(tx, wineId);
+    const liveWine =
+      (await tx.wine.findFirst({
+        where: { id: wineId, userId: uid },
+        select: { id: true, bottleSize: true },
+      })) ?? existing;
     if (cabinetId) {
+      await lockCabinetForUpdate(tx, cabinetId);
       const liveCabinet = await tx.cabinet.findFirst({
         where: { id: cabinetId, userId: uid },
       });
@@ -601,8 +646,9 @@ export async function moveWine(
         row,
         col,
         depth,
+        bottleSize: liveWine.bottleSize || "standard",
         excludeWineId: wineId,
-        checkFit: false,
+        checkFit: true,
       });
       if (!check.ok) throw new Error(check.error);
     }

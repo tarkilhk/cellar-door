@@ -581,13 +581,25 @@ function DetailView({
                           <button
                             key={dir}
                             type="button"
-                            className={`px-1.5 py-0.5 rounded border text-[10px] font-medium transition-colors ${
+                            className={cn(
+                              "inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-medium transition-colors",
                               active
-                                ? "bg-primary text-primary-foreground border-primary"
+                                ? dir === "base"
+                                  ? "bg-primary/15 text-foreground border-primary"
+                                  : "bg-amber-500/15 text-foreground border-amber-500"
                                 : "border-border hover:bg-muted text-muted-foreground"
-                            }`}
+                            )}
                             onClick={() => onUpdate({ orientation: dir })}
                           >
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                "h-1.5 w-1.5 rounded-full shrink-0",
+                                dir === "base"
+                                  ? "bg-primary"
+                                  : "border border-amber-500 bg-amber-500/40"
+                              )}
+                            />
                             {dir === "neck" ? "Neck out" : "Base out"}
                           </button>
                         );
@@ -900,18 +912,52 @@ function InlineEditForm({
     if (!name.trim()) return;
     const selectedCab = cabinets.find((c) => c.id === cabinetId);
     const parsedRow = cabinetId && row !== "" ? parseInt(row, 10) : null;
-    const isBulkRow =
-      selectedCab != null &&
-      parsedRow != null &&
-      selectedCab.storageRows?.some((sr) => sr.row === parsedRow);
-    const resolvedCol =
-      !cabinetId || parsedRow === null
-        ? null
-        : isBulkRow
-          ? 0
-          : col !== ""
-            ? parseInt(col, 10)
-            : null;
+    const bulkStorageRow =
+      selectedCab != null && parsedRow != null
+        ? selectedCab.storageRows?.find((sr) => sr.row === parsedRow)
+        : undefined;
+    const isBulkRow = !!bulkStorageRow;
+    const stayingInSameRow =
+      (cabinetId || null) === wine.cabinetId && parsedRow === wine.row;
+
+    let resolvedCol: number | null;
+    if (!cabinetId || parsedRow === null) {
+      resolvedCol = null;
+    } else if (isBulkRow) {
+      if (stayingInSameRow) {
+        // Preserve the bottle's existing case/loose column on metadata edits (#13).
+        resolvedCol = wine.col ?? 0;
+      } else {
+        // Moving into a new bulk bin: place in first free loose slot after cases.
+        const boxes = bulkStorageRow?.boxes ?? [];
+        const totalBoxCap = boxes.reduce((sum, b) => sum + b, 0);
+        const usedCols = new Set(
+          cellarWines
+            .filter(
+              (w) =>
+                w.id !== wine.id &&
+                w.cabinetId === cabinetId &&
+                w.row === parsedRow &&
+                w.col != null
+            )
+            .map((w) => w.col!)
+        );
+        let nextCol = totalBoxCap;
+        while (usedCols.has(nextCol)) nextCol++;
+        resolvedCol = nextCol;
+      }
+    } else {
+      resolvedCol = col !== "" ? parseInt(col, 10) : null;
+    }
+
+    // Reset depth to 0 when moving to a different cabinet/row or into a bulk bin
+    // so moving a rear bottle (depth=1) onto a single-depth shelf never keeps a
+    // stale rear depth (#8).
+    const resolvedDepth =
+      !cabinetId || parsedRow === null || isBulkRow || !stayingInSameRow
+        ? 0
+        : (wine.depth ?? 0);
+
     setSaving(true);
     try {
       await onSave({
@@ -931,7 +977,7 @@ function InlineEditForm({
         cabinetId: cabinetId || null,
         row: parsedRow,
         col: resolvedCol,
-        ...(isBulkRow ? { depth: 0 } : {}),
+        depth: resolvedDepth,
         orientation:
           !isBulkRow && (orientation === "base" || orientation === "neck")
             ? (orientation as BottleOrientation)

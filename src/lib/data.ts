@@ -226,7 +226,7 @@ export async function createWall(
 
 export async function editWall(
   wallId: string,
-  data: Partial<Omit<Wall, "id" | "userId">>,
+  data: Partial<Omit<Wall, "id" | "userId">> & { expectedRevision?: number },
   userId?: string | null
 ): Promise<Wall | null> {
   assertNotDemoClient("edit walls");
@@ -280,7 +280,10 @@ export async function createCabinet(
 
 export async function editCabinet(
   cabinetId: string,
-  data: Partial<Omit<Cabinet, "id" | "userId">> & { expectedRevision?: number },
+  data: Partial<Omit<Cabinet, "id" | "userId">> & {
+    expectedRevision?: number;
+    expectedDisplacedWineIds?: string[];
+  },
   userId?: string | null
 ): Promise<Cabinet | null> {
   assertNotDemoClient("edit sections");
@@ -291,13 +294,54 @@ export async function editCabinet(
   return updateCabinet(uid, cabinetId, data);
 }
 
-export async function removeCabinet(cabinetId: string, userId?: string | null): Promise<void> {
+export async function removeCabinet(
+  cabinetId: string,
+  userId?: string | null,
+  guard?: { expectedRevision?: number; expectedOccupantIds?: string[] }
+): Promise<void> {
   assertNotDemoClient("delete sections");
   invalidateReadCache();
   const uid = resolveUserId(userId);
   if (isDev) { (await loadMockStore()).deleteCabinet(cabinetId); return; }
   const { deleteCabinet } = await import("@/server/actions/cabinets");
-  return deleteCabinet(uid, cabinetId);
+  return deleteCabinet(uid, cabinetId, guard);
+}
+
+export async function saveWallLayout(
+  wallId: string,
+  payload: import("@/server/actions/cabinets").SaveWallLayoutPayload,
+  userId?: string | null
+): Promise<void> {
+  assertNotDemoClient("edit sections");
+  invalidateReadCache();
+  const uid = resolveUserId(userId);
+  if (isDev) {
+    const store = await loadMockStore();
+    if (payload.wall) store.updateWall(wallId, payload.wall);
+    for (const del of payload.deleted ?? []) store.deleteCabinet(del.id);
+    for (const upd of payload.updated ?? []) {
+      const { id, ...rest } = upd;
+      store.updateCabinet(id, rest);
+    }
+    for (const create of payload.created ?? []) {
+      store.addCabinet({
+        userId: uid,
+        wallId,
+        zoneId: create.zoneId ?? null,
+        name: create.name ?? "New Section",
+        rows: create.rows ?? 8,
+        cols: create.cols ?? 8,
+        depth: create.depth ?? 1,
+        storageRows: create.storageRows ?? [],
+        rowSizes: create.rowSizes ?? [],
+        rowConfigs: create.rowConfigs ?? [],
+        sortOrder: create.sortOrder ?? 0,
+      });
+    }
+    return;
+  }
+  const { saveWallLayoutEdits } = await import("@/server/actions/cabinets");
+  return saveWallLayoutEdits(uid, wallId, payload);
 }
 
 // ============================================================

@@ -70,7 +70,7 @@ export async function getWall(
 export async function updateWall(
   userId: string,
   wallId: string,
-  data: Partial<Omit<AddWallInput, "userId">>
+  data: Partial<Omit<AddWallInput, "userId">> & { expectedRevision?: number }
 ): Promise<Wall> {
   await assertNotDemo("edit walls");
   const uid = await resolveServerUserId(userId);
@@ -80,6 +80,17 @@ export async function updateWall(
   });
   if (!existing) {
     throw new Error("Unauthorized");
+  }
+
+  const currentRev = (existing as PrismaWall & { revision?: number }).revision;
+  if (
+    data.expectedRevision !== undefined &&
+    currentRev !== undefined &&
+    currentRev !== data.expectedRevision
+  ) {
+    throw new Error(
+      "This wall was modified on another device or session. Reload Edit Layout and try again."
+    );
   }
 
   const normalizedZones =
@@ -101,27 +112,42 @@ export async function updateWall(
   // with an older revision get a clean conflict (Issue #20). Keep single-field
   // updates clean when tests mock wall.update directly with no zones change.
   const hasAnyChange = Object.keys(updateData).length > 0;
-  if (normalizedZones !== undefined) {
-    updateData.revision = { increment: 1 };
-    const validIds = normalizedZones.map((z) => z.id);
-    const [wall] = await prisma.$transaction([
-      prisma.wall.update({
+  if (normalizedZones !== undefined || data.expectedRevision !== undefined) {
+    if (hasAnyChange) updateData.revision = { increment: 1 };
+    const validIds = normalizedZones ? normalizedZones.map((z) => z.id) : [];
+    const wall = await prisma.$transaction(async (tx) => {
+      if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === "function") {
+        await (tx as { $queryRaw: (s: TemplateStringsArray, ...v: unknown[]) => Promise<unknown> }).$queryRaw`
+          SELECT id FROM "Wall" WHERE id = ${wallId} FOR UPDATE
+        `;
+      }
+      if (data.expectedRevision !== undefined && typeof tx.wall.findFirst === "function") {
+        const live = await tx.wall.findFirst({
+          where: { id: wallId, userId: uid },
+          select: { revision: true },
+        });
+        if (live && live.revision !== data.expectedRevision) {
+          throw new Error(
+            "This wall was modified on another device or session. Reload Edit Layout and try again."
+          );
+        }
+      }
+      const updated = await tx.wall.update({
         where: { id: wallId },
         data: updateData,
-      }),
-      ...(typeof prisma.cabinet.updateMany === "function"
-        ? [
-            prisma.cabinet.updateMany({
-              where: {
-                wallId,
-                userId: uid,
-                zoneId: validIds.length > 0 ? { notIn: validIds } : { not: null },
-              },
-              data: { zoneId: null },
-            }),
-          ]
-        : []),
-    ]);
+      });
+      if (normalizedZones !== undefined && typeof tx.cabinet?.updateMany === "function") {
+        await tx.cabinet.updateMany({
+          where: {
+            wallId,
+            userId: uid,
+            zoneId: validIds.length > 0 ? { notIn: validIds } : { not: null },
+          },
+          data: { zoneId: null },
+        });
+      }
+      return updated;
+    });
     return mapPrismaWall(wall as PrismaWall);
   }
 

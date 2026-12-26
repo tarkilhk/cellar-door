@@ -219,12 +219,12 @@ export function RowConfigPopover({
               className={cn(
                 "flex items-center gap-1 px-2 py-1 text-xs font-medium transition-colors",
                 currentType === "slots"
-                  ? "bg-primary text-primary-foreground"
-                  : "bg-muted/50 text-muted-foreground hover:bg-muted"
+                  ? "bg-primary/15 text-foreground border-r border-primary/50"
+                  : "bg-muted/40 text-muted-foreground hover:bg-muted"
               )}
               onClick={() => onChangeType("slots")}
             >
-              <Grid3X3 className="h-3 w-3" />
+              <Grid3X3 className="h-3 w-3 text-primary" />
               Slots
             </button>
             <button
@@ -232,12 +232,12 @@ export function RowConfigPopover({
               className={cn(
                 "flex items-center gap-1 px-2 py-1 text-xs font-medium transition-colors border-l border-border",
                 currentType === "bulk"
-                  ? "bg-primary text-primary-foreground"
-                  : "bg-muted/50 text-muted-foreground hover:bg-muted"
+                  ? "bg-amber-500/15 text-foreground"
+                  : "bg-muted/40 text-muted-foreground hover:bg-muted"
               )}
               onClick={() => onChangeType("bulk")}
             >
-              <Archive className="h-3 w-3" />
+              <Archive className="h-3 w-3 text-amber-500" />
               Bulk
             </button>
           </div>
@@ -367,25 +367,27 @@ export function RowConfigPopover({
                       <button
                         type="button"
                         className={cn(
-                          "h-7 px-2 text-xs border rounded transition-colors font-medium",
+                          "h-8 px-2 text-xs border rounded transition-colors font-medium flex items-center justify-center gap-1.5",
                           isInterleaved
-                            ? "bg-primary text-primary-foreground border-primary"
-                            : "hover:bg-muted text-muted-foreground"
+                            ? "bg-amber-500/15 text-foreground border-amber-500"
+                            : "hover:bg-muted text-muted-foreground border-border"
                         )}
                         onClick={() => handleDepthStyleChange("interleaved")}
                       >
+                        <span aria-hidden="true" className="h-2 w-2 rounded-full bg-amber-500 shrink-0" />
                         Interleaved (B·N)
                       </button>
                       <button
                         type="button"
                         className={cn(
-                          "h-7 px-2 text-xs border rounded transition-colors font-medium",
+                          "h-8 px-2 text-xs border rounded transition-colors font-medium flex items-center justify-center gap-1.5",
                           !isInterleaved
-                            ? "bg-primary text-primary-foreground border-primary"
-                            : "hover:bg-muted text-muted-foreground"
+                            ? "bg-primary/15 text-foreground border-primary"
+                            : "hover:bg-muted text-muted-foreground border-border"
                         )}
                         onClick={() => handleDepthStyleChange("stacked")}
                       >
+                        <span aria-hidden="true" className="h-2 w-2 rounded-full bg-primary shrink-0" />
                         Front &amp; Back
                       </button>
                     </div>
