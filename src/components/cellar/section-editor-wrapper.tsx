@@ -186,103 +186,41 @@ export function SectionEditorWrapper({
         </div>
       </div>
 
-      {/* ========= +/- Resize Controls ========= */}
-
-      {/* Column controls — left side on wider screens, inline below on narrow screens */}
+      {/* +/- Resize Controls */}
       {isSelected && (
         <div className="hidden sm:flex absolute top-1/2 -left-11 -translate-y-1/2 z-20 flex-col items-center gap-1">
-          <button
-            type="button"
-            className="h-9 w-9 rounded-full flex items-center justify-center bg-primary text-primary-foreground shadow-[0_0_10px_2px] shadow-primary/50 hover:scale-105 active:scale-95 transition-all duration-150 disabled:opacity-30 text-sm font-bold"
-            onClick={(e) => {
-              e.stopPropagation();
-              adjustSize("col", 1);
-            }}
-            disabled={draft.cols >= 20}
-            aria-label="Add column"
-          >
-            <Plus className="h-4 w-4" />
-          </button>
-          <span className="text-xs font-bold text-foreground bg-card border border-border rounded-full min-w-[1.5rem] text-center py-0.5 shadow-sm">
-            {draft.cols}
-          </span>
-          <button
-            type="button"
-            className="h-9 w-9 rounded-full flex items-center justify-center bg-muted text-foreground border border-border shadow-sm hover:bg-muted/80 hover:scale-105 active:scale-95 transition-all duration-150 disabled:opacity-30 text-sm font-bold"
-            onClick={(e) => {
-              e.stopPropagation();
-              adjustSize("col", -1);
-            }}
-            disabled={draft.cols <= 1}
-            aria-label="Remove column"
-          >
-            <Minus className="h-4 w-4" />
-          </button>
+          <DimensionStepper
+            value={draft.cols}
+            vertical
+            onIncrement={() => adjustSize("col", 1)}
+            onDecrement={() => adjustSize("col", -1)}
+            incLabel="Add column"
+            decLabel="Remove column"
+          />
         </div>
       )}
 
-      {/* Row (and mobile column) controls — bottom */}
       {isSelected && (
         <div className="absolute -bottom-12 left-0 sm:left-1/2 sm:-translate-x-1/2 z-20 flex items-center gap-3 whitespace-nowrap">
           <div className="flex items-center gap-1">
             <span className="text-[10px] text-muted-foreground mr-0.5">Rows</span>
-            <button
-              type="button"
-              className="h-9 w-9 rounded-full flex items-center justify-center bg-muted text-foreground border border-border shadow-sm hover:bg-muted/80 hover:scale-105 active:scale-95 transition-all disabled:opacity-30 text-sm font-bold"
-              onClick={(e) => {
-                e.stopPropagation();
-                adjustSize("row", -1);
-              }}
-              disabled={draft.rows <= 1}
-              aria-label="Remove row"
-            >
-              <Minus className="h-3.5 w-3.5" />
-            </button>
-            <span className="text-xs font-bold text-foreground bg-card border border-border rounded-full min-w-[1.5rem] text-center py-0.5 shadow-sm">
-              {draft.rows}
-            </span>
-            <button
-              type="button"
-              className="h-9 w-9 rounded-full flex items-center justify-center bg-primary text-primary-foreground shadow-sm hover:scale-105 active:scale-95 transition-all disabled:opacity-30 text-sm font-bold"
-              onClick={(e) => {
-                e.stopPropagation();
-                adjustSize("row", 1);
-              }}
-              disabled={draft.rows >= 20}
-              aria-label="Add row"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </button>
+            <DimensionStepper
+              value={draft.rows}
+              onIncrement={() => adjustSize("row", 1)}
+              onDecrement={() => adjustSize("row", -1)}
+              incLabel="Add row"
+              decLabel="Remove row"
+            />
           </div>
           <div className="flex sm:hidden items-center gap-1">
             <span className="text-[10px] text-muted-foreground mr-0.5">Cols</span>
-            <button
-              type="button"
-              className="h-9 w-9 rounded-full flex items-center justify-center bg-muted text-foreground border border-border shadow-sm hover:bg-muted/80 disabled:opacity-30"
-              onClick={(e) => {
-                e.stopPropagation();
-                adjustSize("col", -1);
-              }}
-              disabled={draft.cols <= 1}
-              aria-label="Remove column (mobile)"
-            >
-              <Minus className="h-3.5 w-3.5" />
-            </button>
-            <span className="text-xs font-bold text-foreground bg-card border border-border rounded-full min-w-[1.5rem] text-center py-0.5 shadow-sm">
-              {draft.cols}
-            </span>
-            <button
-              type="button"
-              className="h-9 w-9 rounded-full flex items-center justify-center bg-primary text-primary-foreground shadow-sm disabled:opacity-30"
-              onClick={(e) => {
-                e.stopPropagation();
-                adjustSize("col", 1);
-              }}
-              disabled={draft.cols >= 20}
-              aria-label="Add column (mobile)"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </button>
+            <DimensionStepper
+              value={draft.cols}
+              onIncrement={() => adjustSize("col", 1)}
+              onDecrement={() => adjustSize("col", -1)}
+              incLabel="Add column (mobile)"
+              decLabel="Remove column (mobile)"
+            />
           </div>
         </div>
       )}
@@ -297,5 +235,71 @@ export function SectionEditorWrapper({
         </p>
       )}
     </div>
+  );
+}
+
+function DimensionStepper({
+  value,
+  vertical = false,
+  onIncrement,
+  onDecrement,
+  incLabel,
+  decLabel,
+}: {
+  value: number;
+  vertical?: boolean;
+  onIncrement: () => void;
+  onDecrement: () => void;
+  incLabel: string;
+  decLabel: string;
+}) {
+  const iconClass = vertical ? "h-4 w-4" : "h-3.5 w-3.5";
+  const incBtn = (
+    <button
+      type="button"
+      className={`h-9 w-9 rounded-full flex items-center justify-center bg-primary text-primary-foreground ${
+        vertical ? "shadow-[0_0_10px_2px] shadow-primary/50" : "shadow-sm"
+      } hover:scale-105 active:scale-95 transition-all duration-150 disabled:opacity-30 text-sm font-bold`}
+      onClick={(e) => {
+        e.stopPropagation();
+        onIncrement();
+      }}
+      disabled={value >= 20}
+      aria-label={incLabel}
+    >
+      <Plus className={iconClass} />
+    </button>
+  );
+  const decBtn = (
+    <button
+      type="button"
+      className="h-9 w-9 rounded-full flex items-center justify-center bg-muted text-foreground border border-border shadow-sm hover:bg-muted/80 hover:scale-105 active:scale-95 transition-all duration-150 disabled:opacity-30 text-sm font-bold"
+      onClick={(e) => {
+        e.stopPropagation();
+        onDecrement();
+      }}
+      disabled={value <= 1}
+      aria-label={decLabel}
+    >
+      <Minus className={iconClass} />
+    </button>
+  );
+  const countBadge = (
+    <span className="text-xs font-bold text-foreground bg-card border border-border rounded-full min-w-[1.5rem] text-center py-0.5 shadow-sm">
+      {value}
+    </span>
+  );
+  return vertical ? (
+    <>
+      {incBtn}
+      {countBadge}
+      {decBtn}
+    </>
+  ) : (
+    <>
+      {decBtn}
+      {countBadge}
+      {incBtn}
+    </>
   );
 }

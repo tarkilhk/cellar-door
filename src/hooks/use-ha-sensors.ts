@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useAuth } from "@/components/auth-provider";
+import { isSingleUserMode } from "@/lib/single-user";
 import type { SensorValue } from "@/types/ha";
 
 export interface HaSensorData {
@@ -55,14 +56,15 @@ export function useHaSensors(
     // backing off and resuming.
     const fetchSensors = async (): Promise<boolean> => {
       try {
-        const token = await getIdToken();
+        const singleUser = isSingleUserMode();
+        const token = singleUser ? null : await getIdToken();
         if (cancelled) return false;
-        if (!token) return true;
+        if (!singleUser && !token) return true;
 
         setData((prev) => ({ ...prev, loading: !prev.lastUpdated })); // only show loading on first fetch
 
         const res = await fetch(`/api/ha-sensor?wallId=${wallId}`, {
-          headers: { Authorization: `Bearer ${token}` },
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
         });
         if (cancelled) return false;
 

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import { verifySiteAccessToken } from "@/lib/site-gate";
 
 /**
  * Site-wide password gate for development/preview.
@@ -60,7 +61,7 @@ const PUBLIC_PATH_PREFIXES = [
   "/api/mcp",     // MCP server — enforces its own Bearer API-key authentication
 ];
 
-export function middleware(request: NextRequest) {
+export async function middleware(request: NextRequest) {
   const sitePassword = process.env.SITE_PASSWORD;
 
   // No password set → site is open
@@ -95,7 +96,7 @@ export function middleware(request: NextRequest) {
   // only: anyone can request one, so it must not open a single-user instance.
   // The legacy demo_mode cookie is client-settable and no longer opens it.
   const granted = request.cookies.get("site_access")?.value;
-  if (granted === "granted") return NextResponse.next();
+  if (await verifySiteAccessToken(granted, sitePassword)) return NextResponse.next();
   const demoSession = request.cookies.get("demo_session")?.value;
   if (!singleUser && demoSession === "granted") return NextResponse.next();
 

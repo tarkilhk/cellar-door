@@ -148,6 +148,14 @@ function preserveUnchangedKeys(
       continue;
     }
     if (own.provider === slotData.provider) {
+      if (
+        SENDS_KEY_TO_BASE_URL.has(own.provider) &&
+        own.apiKey &&
+        normalizeBaseUrl(own.baseUrl, own.provider) !==
+          normalizeBaseUrl(slotData.baseUrl, slotData.provider)
+      ) {
+        return `Re-enter the ${slotData.provider} API key for the ${slot} slot when changing its endpoint.`;
+      }
       slotData.apiKey = own.apiKey;
       continue;
     }

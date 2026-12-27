@@ -127,7 +127,7 @@ export function HistoryDetailDialog({
   const [consumeNotes, setConsumeNotes] = useState(item.consumeNotes);
   const [reason, setReason] = useState(item.reason);
 
-  const resetForm = () => {
+  const syncFormFromItem = useCallback(() => {
     setName(item.name);
     setWinery(item.winery);
     setVintage(item.vintage?.toString() ?? "");
@@ -144,6 +144,16 @@ export function HistoryDetailDialog({
     setDrinkWindow(item.drinkWindow);
     setConsumeNotes(item.consumeNotes);
     setReason(item.reason);
+  }, [item]);
+
+  useEffect(() => {
+    if (!editing) {
+      syncFormFromItem();
+    }
+  }, [editing, syncFormFromItem]);
+
+  const resetForm = () => {
+    syncFormFromItem();
     setEditing(false);
   };
 

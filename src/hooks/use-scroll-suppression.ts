@@ -12,6 +12,7 @@ export function useScrollSuppression() {
   const suppressedRef = useRef(false);
 
   const suppress = useCallback(() => {
+    if (touchMoveHandlerRef.current) return;
     document.documentElement.style.touchAction = "none";
     const handler = (e: TouchEvent) => e.preventDefault();
     document.addEventListener("touchmove", handler, { passive: false });

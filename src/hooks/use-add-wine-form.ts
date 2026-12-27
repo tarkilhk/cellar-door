@@ -5,8 +5,6 @@ import { toast } from "@/components/ui/custom-toast";
 import { DuplicateWineError } from "@/lib/errors";
 import type { Wine, Cabinet, NewWineInput } from "@/types/wine";
 
-// ─── Types ────────────────────────────────────────────────────
-
 export type View =
   | "pick"
   | "label-capture"
@@ -20,31 +18,6 @@ export type View =
   | "wine-list-processing"
   /** Wine-list extraction results — matched against user's cellar */
   | "wine-list-results";
-
-export interface WineFormState {
-  name: string;
-  winery: string;
-  vintage: string;
-  type: string;
-  grapeVariety: string;
-  region: string;
-  country: string;
-  /** Market-value estimate (AI-fillable; maps to retailPrice) */
-  price: string;
-  /** What the user paid (manual only; maps to price) */
-  purchasePrice: string;
-  alcohol: string;
-  cabinetId: string;
-  notes: string;
-  description: string;
-  drinkBy: string;
-  drinkWindow: string;
-  disposition: string;
-  foodPairings: string;
-  /** User's personal 0–5 star rating (null = unrated) */
-  userRating: number | null;
-  tags: string[];
-}
 
 export interface UseAddWineFormOptions {
   cabinets: Cabinet[];
@@ -177,48 +150,23 @@ export function useAddWineForm({
     setUnfiledCabinetId(pendingSlot?.cabinetId ?? (cabinets.length > 0 ? cabinets[0].id : ""));
   }, [cabinets, pendingSlot?.cabinetId]);
 
-  // Ref so the toast's "Add anyway" always calls the latest submit closure
-  // (the toast outlives the render that created it).
-  const submitWineRef = useRef<(skipDuplicateCheck: boolean) => Promise<void>>(async () => {});
+  const savingRef = useRef(false);
 
-  const submitWine = useCallback(async (skipDuplicateCheck: boolean) => {
+  const submitPayload = async (
+    payload: Omit<NewWineInput, "skipDuplicateCheck">,
+    qty: number,
+    skipDuplicateCheck: boolean
+  ) => {
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     try {
       // Quantity > 1 adds that many identical bottles. Only the first goes
       // through the duplicate check — the rest are intentional copies, so they
       // skip it (same rule the Duplicate action uses).
-      const qty = Math.max(1, Math.min(99, parseInt(quantity, 10) || 1));
       for (let n = 0; n < qty; n++) {
         await onAdd({
-          cabinetId: cabinetId || null,
-          barcode: barcodeValue,
-          name: name.trim(),
-          winery: winery.trim(),
-          region: region.trim(),
-          country: country.trim(),
-          vintage: vintage ? parseInt(vintage, 10) : null,
-          type: type as Wine["type"],
-          sparkling,
-          grapeVariety: grapeVariety.trim(),
-          userRating,
-          imageUrl: imageBase64 ? `data:${imageMimeType};base64,${imageBase64}` : "",
-          price: purchasePrice ? parseFloat(purchasePrice) : null,
-          retailPrice: price ? parseFloat(price) : null,
-          purchaseDate: new Date().toISOString().split("T")[0],
-          drinkBy: drinkBy.trim(),
-          notes: notes.trim(),
-          description: description.trim(),
-          foodPairings: foodPairings.trim(),
-          alcohol: alcohol.trim(),
-          row: null,
-          col: null,
-          depth: 0,
-          zone: "",
-          tags,
-          tastingNotes: null,
-          disposition: disposition.trim(),
-          drinkWindow: drinkWindow.trim(),
-          aiRatings: null,
+          ...payload,
           skipDuplicateCheck: skipDuplicateCheck || n > 0,
         });
       }
@@ -226,42 +174,75 @@ export function useAddWineForm({
       setOpen(false);
     } catch (err) {
       if (err instanceof DuplicateWineError) {
-        // Expected outcome, not a failure: offer a one-tap "Add anyway".
+        // Snapshot the payload at toast creation so tapping "Add anyway" after
+        // closing or editing the form submits the exact wine the user confirmed.
+        const snapshot = { ...payload, tags: [...payload.tags] };
         toast.warning(`You already have "${err.existingWineName}" in your cellar`, {
           description: "Same name, winery and vintage.",
           // Decision toast — give the user time to read and tap on mobile.
           duration: 12000,
-          action: { label: "Add anyway", onClick: () => { void submitWineRef.current(true); } },
+          action: {
+            label: "Add anyway",
+            onClick: () => {
+              void submitPayload(snapshot, qty, true);
+            },
+          },
         });
         return;
       }
       console.error("[Add Wine Error]", err);
       toast.error(err instanceof Error ? err.message : "Failed to add wine. Please try again.");
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
-  }, [
-    onAdd, cabinetId, barcodeValue, name, winery, region, country, vintage, type,
-    sparkling, grapeVariety, imageBase64, imageMimeType, purchasePrice, price,
-    drinkBy, notes, description, foodPairings, alcohol, tags, disposition,
-    drinkWindow, userRating, quantity, resetForm, setOpen,
-  ]);
-
-  // Keep submitWineRef on the latest submitWine.
-  useEffect(() => { submitWineRef.current = submitWine; }, [submitWine]);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingRef.current) return;
     if (!name.trim()) return;
     if (!type) {
       toast.error("Please select a wine type (red, white, etc.)");
       return;
     }
+    const qty = Math.max(1, Math.min(99, parseInt(quantity, 10) || 1));
+    const payload: Omit<NewWineInput, "skipDuplicateCheck"> = {
+      cabinetId: cabinetId || null,
+      barcode: barcodeValue,
+      name: name.trim(),
+      winery: winery.trim(),
+      region: region.trim(),
+      country: country.trim(),
+      vintage: vintage ? parseInt(vintage, 10) : null,
+      type: type as Wine["type"],
+      sparkling,
+      grapeVariety: grapeVariety.trim(),
+      userRating,
+      imageUrl: imageBase64 ? `data:${imageMimeType};base64,${imageBase64}` : "",
+      price: purchasePrice ? parseFloat(purchasePrice) : null,
+      retailPrice: price ? parseFloat(price) : null,
+      purchaseDate: new Date().toISOString().split("T")[0],
+      drinkBy: drinkBy.trim(),
+      notes: notes.trim(),
+      description: description.trim(),
+      foodPairings: foodPairings.trim(),
+      alcohol: alcohol.trim(),
+      row: null,
+      col: null,
+      depth: 0,
+      zone: "",
+      tags,
+      tastingNotes: null,
+      disposition: disposition.trim(),
+      drinkWindow: drinkWindow.trim(),
+      aiRatings: null,
+    };
     // Scanning a label/barcode is an explicit "add this bottle" — a duplicate
     // is almost always intentional (another bottle of a wine you own), so skip
     // the duplicate prompt for scans. Manual entry still gets the gentle
     // "already in your cellar — add anyway?" warning to catch accidental retypes.
-    await submitWine(entryMethod !== "manual");
+    await submitPayload(payload, qty, entryMethod !== "manual");
   };
 
   const handleOpenChange = useCallback(

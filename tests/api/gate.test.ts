@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { computeSiteAccessToken } from "@/lib/site-gate";
 
 // gate route maintains module-level rate-limit Map; reset modules per test
 async function loadGate() {
@@ -31,12 +32,13 @@ describe("/api/gate", () => {
     expect(res.cookies.get("site_access")).toBeUndefined();
   });
 
-  it("correct password → 200, sets site_access cookie httpOnly+secure", async () => {
+  it("correct password → 200, sets signed site_access cookie httpOnly+secure", async () => {
     const { POST } = await loadGate();
     const res = await POST(makeReq({ password: "letmein" }, "2.2.2.2"));
     expect(res.status).toBe(200);
     const cookie = res.cookies.get("site_access");
-    expect(cookie?.value).toBe("granted");
+    expect(cookie?.value).toBe(await computeSiteAccessToken("letmein"));
+    expect(cookie?.value).not.toBe("granted");
     expect(cookie?.httpOnly).toBe(true);
     expect(cookie?.secure).toBe(true);
   });

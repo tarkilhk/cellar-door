@@ -1,5 +1,6 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import { prisma } from "@/lib/db";
 import { Prisma } from "@/generated/prisma/client";
 import { resolveServerUserId } from "@/server/auth-guard";
@@ -66,29 +67,41 @@ export async function restoreBackup(
     await tx.wineHistory.deleteMany({ where: { userId: uid } });
     await tx.buyListItem.deleteMany({ where: { userId: uid } });
 
-    // 2. Re-insert: walls → cabinets → wines, history, buy list
+    // 2. Re-insert with freshly minted IDs so caller-supplied PKs/FKs can never
+    //    collide with or attach to another tenant's existing rows.
+    const wallIdMap = new Map<string, string>();
+    const cabinetIdMap = new Map<string, string>();
 
     if (data.walls?.length) {
       await tx.wall.createMany({
-        data: data.walls.map((w) => ({
-          id: w.id,
-          userId: uid,
-          name: w.name ?? "Restored Wall",
-          location: w.location ?? "",
-          sortOrder: w.sortOrder ?? 0,
-          layoutMode: w.layoutMode === "vertical" ? "vertical" : "grid",
-          zones: (w.zones ?? []) as unknown as Prisma.InputJsonValue,
-        })),
-        skipDuplicates: true,
+        data: data.walls.map((w) => {
+          const newId = randomUUID();
+          wallIdMap.set(w.id, newId);
+          return {
+            id: newId,
+            userId: uid,
+            name: w.name ?? "Restored Wall",
+            location: w.location ?? "",
+            sortOrder: w.sortOrder ?? 0,
+            layoutMode: w.layoutMode === "vertical" ? "vertical" : "grid",
+            zones: (w.zones ?? []) as unknown as Prisma.InputJsonValue,
+          };
+        }),
       });
     }
 
     if (data.cabinets?.length) {
-      await tx.cabinet.createMany({
-        data: data.cabinets.map((c) => ({
-          id: c.id,
+      const cabinetRows = data.cabinets.map((c) => {
+        const mappedWallId = wallIdMap.get(c.wallId);
+        if (!mappedWallId) {
+          throw new Error(`Backup validation failed: cabinet "${c.id}" references unknown wall "${c.wallId}"`);
+        }
+        const newId = randomUUID();
+        cabinetIdMap.set(c.id, newId);
+        return {
+          id: newId,
           userId: uid,
-          wallId: c.wallId,
+          wallId: mappedWallId,
           zoneId: c.zoneId ?? null,
           name: c.name ?? "Restored Section",
           rows: c.rows ?? 8,
@@ -98,18 +111,21 @@ export async function restoreBackup(
           rowSizes: (c.rowSizes ?? []) as unknown as Prisma.InputJsonValue,
           rowConfigs: (c.rowConfigs ?? []) as unknown as Prisma.InputJsonValue,
           sortOrder: c.sortOrder ?? 0,
-        })),
-        skipDuplicates: true,
+        };
+      });
+      await tx.cabinet.createMany({
+        data: cabinetRows,
       });
     }
 
     if (data.wines?.length) {
       for (const wine of data.wines) {
+        const mappedCabinetId = wine.cabinetId ? cabinetIdMap.get(wine.cabinetId) ?? null : null;
         await tx.wine.create({
           data: {
-            id: wine.id,
+            id: randomUUID(),
             userId: uid,
-            cabinetId: wine.cabinetId ?? null,
+            cabinetId: mappedCabinetId,
             barcode: wine.barcode ?? "",
             name: wine.name,
             winery: wine.winery ?? "",
@@ -130,9 +146,9 @@ export async function restoreBackup(
             description: wine.description ?? "",
             foodPairings: wine.foodPairings ?? "",
             alcohol: wine.alcohol ?? "",
-            row: wine.row ?? null,
-            col: wine.col ?? null,
-            depth: wine.depth ?? 0,
+            row: mappedCabinetId ? (wine.row ?? null) : null,
+            col: mappedCabinetId ? (wine.col ?? null) : null,
+            depth: mappedCabinetId ? (wine.depth ?? 0) : 0,
             zone: wine.zone ?? "",
             orientation: wine.orientation ?? null,
             tags: wine.tags ?? [],
@@ -155,7 +171,7 @@ export async function restoreBackup(
       for (const item of data.history) {
         await tx.wineHistory.create({
           data: {
-            id: item.id,
+            id: randomUUID(),
             userId: uid,
             originalId: item.originalId,
             name: item.name,
@@ -191,7 +207,7 @@ export async function restoreBackup(
       for (const item of data.buyList) {
         await tx.buyListItem.create({
           data: {
-            id: item.id,
+            id: randomUUID(),
             userId: uid,
             name: item.name,
             barcode: item.barcode ?? "",

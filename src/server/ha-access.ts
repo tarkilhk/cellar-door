@@ -17,6 +17,8 @@ import { hasFeature } from "@/lib/tier";
 import { getUserTier } from "@/server/tier-check";
 import { decrypt } from "@/lib/encryption";
 import { validateHaUrl } from "@/lib/ssrf-guard";
+import { isSingleUserMode } from "@/lib/single-user";
+import { ensureSingleUser } from "@/server/auth-guard";
 
 /**
  * The stored shape of `Wall.haConfig`. The client-facing projection in
@@ -62,6 +64,19 @@ export type HaWallAccess =
 export async function authenticateHaRequest(
   request: NextRequest
 ): Promise<HaCaller> {
+  if (isSingleUserMode()) {
+    const ownerId = await ensureSingleUser();
+    if (!hasFeature(await getUserTier(ownerId), "haSensors")) {
+      return {
+        ok: false,
+        status: 403,
+        error: "Cellar Pro required",
+        reason: "upgrade-required",
+      };
+    }
+    return { ok: true, userId: ownerId };
+  }
+
   const authHeader = request.headers.get("authorization");
   if (!authHeader?.startsWith("Bearer ")) {
     return { ok: false, status: 401, error: "Unauthorized", reason: "unauthorized" };

@@ -429,11 +429,15 @@ export async function updateWine(
         : { ...data, imageUrl: await resolveImageRef(uid, data.imageUrl) };
   }
 
-  // Resolve the cabinet this update targets: the new one if cabinetId is being
-  // set, otherwise the wine's current cabinet (for in-place row/col moves).
+  // Resolve the cabinet this update targets only when placement is actually changing.
+  const placementChanging =
+    data.cabinetId !== undefined ||
+    data.row !== undefined ||
+    data.col !== undefined ||
+    data.depth !== undefined;
   const effectiveCabinetId =
     data.cabinetId !== undefined ? data.cabinetId : existing.cabinetId;
-  if (effectiveCabinetId) {
+  if (placementChanging && effectiveCabinetId) {
     const cabinet = await prisma.cabinet.findFirst({
       where: { id: effectiveCabinetId, userId: uid },
     });
@@ -983,6 +987,7 @@ export async function getTasteProfileEntries(
 }
 
 export async function deleteHistoryItem(userId: string, id: string): Promise<void> {
+  await assertNotDemo("delete history");
   const uid = await resolveServerUserId(userId);
   await prisma.wineHistory.deleteMany({
     where: { id, userId: uid },
@@ -1013,6 +1018,7 @@ export async function updateHistoryItem(
   }
 ): Promise<{ success: true } | { success: false; error: string }> {
   try {
+    await assertNotDemo("update history");
     const uid = await resolveServerUserId(userId);
     const existing = await prisma.wineHistory.findFirst({
       where: { id, userId: uid },
@@ -1039,6 +1045,7 @@ export async function bulkRemoveWines(
   wineIds: string[],
   reason: string = "other"
 ): Promise<number> {
+  await assertNotDemo("remove wines");
   const uid = await resolveServerUserId(userId);
   if (wineIds.length === 0) return 0;
 

@@ -48,14 +48,6 @@ vi.mock("@/lib/db", () => {
         });
         return data;
       }),
-      upsert: vi.fn(async ({ create }: { create: { userId: string; key: string; method: string; path: string; requestHash?: string; statusCode: number; response: unknown } }) => {
-        state.idempotency.set(`${create.userId}:${create.key}:${create.method}:${create.path}`, {
-          statusCode: create.statusCode,
-          response: create.response,
-          requestHash: create.requestHash ?? "",
-        });
-        return create;
-      }),
     },
     wall: {
       findMany: vi.fn(async ({ where }: { where: { userId: string; id?: string } }) =>

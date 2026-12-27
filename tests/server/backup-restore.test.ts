@@ -116,17 +116,33 @@ describe("restoreBackup", () => {
     expect(data.aiEnrichedAt).toEqual(new Date("2026-09-01T10:00:00.000Z"));
   });
 
-  it("restores custom cabinet row sizes", async () => {
+  it("restores custom cabinet row sizes and remaps wall/cabinet IDs to prevent cross-tenant FK hijack", async () => {
     await restoreBackup(
       {
+        walls: [{ id: "wl-test", userId: "u-other", name: "Main Wall", location: "", sortOrder: 0 }],
         cabinets: [
-          makeCabinet({ rowSizes: [{ row: 1, maxSize: "magnum" }] }),
+          makeCabinet({ id: "c-test", wallId: "wl-test", rowSizes: [{ row: 1, maxSize: "magnum" }] }),
         ],
       },
       "u-client"
     );
+    const wall = tx.wall.createMany.mock.calls[0][0].data[0];
     const first = tx.cabinet.createMany.mock.calls[0][0].data[0];
     expect(first.rowSizes).toEqual([{ row: 1, maxSize: "magnum" }]);
+    expect(wall.id).not.toBe("wl-test");
+    expect(first.id).not.toBe("c-test");
+    expect(first.wallId).toBe(wall.id);
+  });
+
+  it("rejects cabinets referencing a wallId absent from the backup", async () => {
+    await expect(
+      restoreBackup(
+        {
+          cabinets: [makeCabinet({ wallId: "foreign-wall-id" })],
+        },
+        "u-client"
+      )
+    ).rejects.toThrow(/unknown wall/);
   });
 
   it("defaults a wine without those fields, the way a fresh create would", async () => {

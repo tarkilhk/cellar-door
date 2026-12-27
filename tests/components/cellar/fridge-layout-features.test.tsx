@@ -10,80 +10,67 @@ import { DragDropProvider } from "@/components/cellar/drag-drop-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { filterUnfiledWines } from "@/lib/cellar-utils";
 import type { Cabinet, Wall, Wine } from "@/types/wine";
+import {
+  makeCabinet,
+  makeWall as makeBaseWall,
+  makeWine as makeBaseWine,
+} from "../../helpers/fixtures";
 
 function makeWall(overrides: Partial<Wall> = {}): Wall {
-  return {
-    id: "w1",
-    userId: "u1",
+  return makeBaseWall({
     name: "Main Fridge",
-    location: "Home",
-    sortOrder: 0,
     layoutMode: "vertical",
     zones: [
       { id: "z-upper", name: "Upper", targetTemp: 12, tempUnit: "C", sortOrder: 0 },
       { id: "z-lower", name: "Lower", targetTemp: 18, tempUnit: "C", sortOrder: 1 },
     ],
     ...overrides,
-  };
-}
-
-function makeCabinet(overrides: Partial<Cabinet> = {}): Cabinet {
-  return {
-    id: "c1",
-    userId: "u1",
-    wallId: "w1",
-    zoneId: null,
-    name: "Section",
-    rows: 2,
-    cols: 4,
-    depth: 1,
-    storageRows: [],
-    rowSizes: [],
-    rowConfigs: [],
-    sortOrder: 0,
-    ...overrides,
-  };
+  });
 }
 
 function makeWine(overrides: Partial<Wine> = {}): Wine {
-  return {
-    id: "b1",
-    userId: "u1",
-    cabinetId: "c1",
-    barcode: "",
-    name: "Château Margaux",
-    winery: "Château Margaux",
-    region: "Bordeaux",
-    country: "France",
-    vintage: 2018,
-    type: "red",
-    sparkling: false,
-    bottleSize: "standard",
-    grapeVariety: "Cabernet Sauvignon",
-    userRating: null,
-    imageUrl: "",
-    price: null,
-    retailPrice: null,
-    purchaseDate: "",
-    drinkBy: "",
-    notes: "",
-    description: "",
-    foodPairings: "",
-    alcohol: "",
-    row: 0,
-    col: 1,
-    depth: 0,
-    zone: "",
-    orientation: null,
-    tastingNotes: null,
-    disposition: "",
-    drinkWindow: "",
-    aiRatings: null,
-    tags: [],
-    addedAt: "2026-01-01T00:00:00Z",
-    updatedAt: "2026-01-01T00:00:00Z",
-    ...overrides,
-  };
+  return makeBaseWine({ col: 1, ...overrides });
+}
+
+function renderViewGrid(props: {
+  wall: Wall;
+  cabinets: Cabinet[];
+  wines?: Wine[];
+  matchedWineIds?: Set<string>;
+  onInterleavedShelfClick?: (
+    cabId: string,
+    row: number,
+    shelf: Parameters<NonNullable<React.ComponentProps<typeof ViewModeGrid>["onInterleavedShelfClick"]>>[2]
+  ) => void;
+}) {
+  return render(
+    <TooltipProvider>
+      <DragDropProvider>
+        <ViewModeGrid
+          wallCabinets={props.cabinets}
+          selectedWall={props.wall}
+          walls={[props.wall]}
+          cabinets={props.cabinets}
+          displayWines={props.wines ?? []}
+          matchedWineIds={props.matchedWineIds}
+          moveMode={false}
+          highlightedWineId={null}
+          allTags={[]}
+          onWineClick={vi.fn()}
+          onWineLongPress={vi.fn()}
+          onWineDrop={vi.fn()}
+          onSlotClick={vi.fn()}
+          onDepthSlotClick={vi.fn()}
+          onInterleavedShelfClick={props.onInterleavedShelfClick}
+          onBulkZoneClick={vi.fn()}
+          onEnterEditMode={vi.fn()}
+          onWallChanges={vi.fn().mockResolvedValue(undefined)}
+          onWallsChanged={vi.fn().mockResolvedValue(undefined)}
+          onAddWine={vi.fn().mockResolvedValue(undefined)}
+        />
+      </DragDropProvider>
+    </TooltipProvider>
+  );
 }
 
 describe("Fridge layout features (Issues #3, #4, #5, #6)", () => {
@@ -120,32 +107,7 @@ describe("Fridge layout features (Issues #3, #4, #5, #6)", () => {
       makeWine({ id: "b-lo", cabinetId: "c-lo", row: 0, col: 1, name: "Gevrey" }),
     ];
 
-    const { container } = render(
-      <TooltipProvider>
-        <DragDropProvider>
-          <ViewModeGrid
-            wallCabinets={cabinets}
-            selectedWall={wall}
-            walls={[wall]}
-            cabinets={cabinets}
-            displayWines={wines}
-            moveMode={false}
-            highlightedWineId={null}
-            allTags={[]}
-            onWineClick={vi.fn()}
-            onWineLongPress={vi.fn()}
-            onWineDrop={vi.fn()}
-            onSlotClick={vi.fn()}
-            onDepthSlotClick={vi.fn()}
-            onBulkZoneClick={vi.fn()}
-            onEnterEditMode={vi.fn()}
-            onWallChanges={vi.fn().mockResolvedValue(undefined)}
-            onWallsChanged={vi.fn().mockResolvedValue(undefined)}
-            onAddWine={vi.fn().mockResolvedValue(undefined)}
-          />
-        </DragDropProvider>
-      </TooltipProvider>
-    );
+    const { container } = renderViewGrid({ wall, cabinets, wines });
 
     // Vertical stack layout mode (Issue #5)
     expect(container.querySelector('[data-layout-mode="vertical"]')).toBeTruthy();
@@ -185,33 +147,12 @@ describe("Fridge layout features (Issues #3, #4, #5, #6)", () => {
       makeWine({ id: "w-white", cabinetId: "c-upper", row: 0, col: 0, type: "white", name: "Montrachet" }),
     ];
 
-    const { container } = render(
-      <TooltipProvider>
-        <DragDropProvider>
-          <ViewModeGrid
-            wallCabinets={cabinets}
-            selectedWall={wall}
-            walls={[wall]}
-            cabinets={cabinets}
-            displayWines={wines}
-            matchedWineIds={new Set(["w-red"])}
-            moveMode={false}
-            highlightedWineId={null}
-            allTags={[]}
-            onWineClick={vi.fn()}
-            onWineLongPress={vi.fn()}
-            onWineDrop={vi.fn()}
-            onSlotClick={vi.fn()}
-            onDepthSlotClick={vi.fn()}
-            onBulkZoneClick={vi.fn()}
-            onEnterEditMode={vi.fn()}
-            onWallChanges={vi.fn().mockResolvedValue(undefined)}
-            onWallsChanged={vi.fn().mockResolvedValue(undefined)}
-            onAddWine={vi.fn().mockResolvedValue(undefined)}
-          />
-        </DragDropProvider>
-      </TooltipProvider>
-    );
+    const { container } = renderViewGrid({
+      wall,
+      cabinets,
+      wines,
+      matchedWineIds: new Set(["w-red"]),
+    });
 
     // #21: DOM order matches saved sortOrder (Lower First -> Middle Rack -> Upper Last)
     const cabIds = Array.from(container.querySelectorAll('[id^="cabinet-"]')).map((el) => el.id);
@@ -329,33 +270,12 @@ describe("Fridge layout features (Issues #3, #4, #5, #6)", () => {
     ];
     const onPullShelf = vi.fn();
 
-    const { container } = render(
-      <TooltipProvider>
-        <DragDropProvider>
-          <ViewModeGrid
-            wallCabinets={[cab]}
-            selectedWall={wall}
-            walls={[wall]}
-            cabinets={[cab]}
-            displayWines={wines}
-            moveMode={false}
-            highlightedWineId={null}
-            allTags={[]}
-            onWineClick={vi.fn()}
-            onWineLongPress={vi.fn()}
-            onWineDrop={vi.fn()}
-            onSlotClick={vi.fn()}
-            onDepthSlotClick={vi.fn()}
-            onInterleavedShelfClick={onPullShelf}
-            onBulkZoneClick={vi.fn()}
-            onEnterEditMode={vi.fn()}
-            onWallChanges={vi.fn().mockResolvedValue(undefined)}
-            onWallsChanged={vi.fn().mockResolvedValue(undefined)}
-            onAddWine={vi.fn().mockResolvedValue(undefined)}
-          />
-        </DragDropProvider>
-      </TooltipProvider>
-    );
+    const { container } = renderViewGrid({
+      wall,
+      cabinets: [cab],
+      wines,
+      onInterleavedShelfClick: onPullShelf,
+    });
 
     // Staggered layout: 6 front slots + 5 back slots
     expect(container.querySelector('[data-staggered-interleaved="true"]')).toBeTruthy();
@@ -418,32 +338,7 @@ describe("Fridge layout features (Issues #3, #4, #5, #6)", () => {
       ],
     });
 
-    const { container } = render(
-      <TooltipProvider>
-        <DragDropProvider>
-          <ViewModeGrid
-            wallCabinets={[cab]}
-            selectedWall={wall}
-            walls={[wall]}
-            cabinets={[cab]}
-            displayWines={[]}
-            moveMode={false}
-            highlightedWineId={null}
-            allTags={[]}
-            onWineClick={vi.fn()}
-            onWineLongPress={vi.fn()}
-            onWineDrop={vi.fn()}
-            onSlotClick={vi.fn()}
-            onDepthSlotClick={vi.fn()}
-            onBulkZoneClick={vi.fn()}
-            onEnterEditMode={vi.fn()}
-            onWallChanges={vi.fn().mockResolvedValue(undefined)}
-            onWallsChanged={vi.fn().mockResolvedValue(undefined)}
-            onAddWine={vi.fn().mockResolvedValue(undefined)}
-          />
-        </DragDropProvider>
-      </TooltipProvider>
-    );
+    const { container } = renderViewGrid({ wall, cabinets: [cab] });
 
     const tracks = Array.from(
       container.querySelectorAll<HTMLElement>('[data-row-track="true"]')
@@ -515,33 +410,12 @@ describe("Fridge layout features (Issues #3, #4, #5, #6)", () => {
 
     const onPullShelf = vi.fn();
 
-    const { container } = render(
-      <TooltipProvider>
-        <DragDropProvider>
-          <ViewModeGrid
-            wallCabinets={[cab]}
-            selectedWall={wall}
-            walls={[wall]}
-            cabinets={[cab]}
-            displayWines={wines}
-            moveMode={false}
-            highlightedWineId={null}
-            allTags={[]}
-            onWineClick={vi.fn()}
-            onWineLongPress={vi.fn()}
-            onWineDrop={vi.fn()}
-            onSlotClick={vi.fn()}
-            onDepthSlotClick={vi.fn()}
-            onInterleavedShelfClick={onPullShelf}
-            onBulkZoneClick={vi.fn()}
-            onEnterEditMode={vi.fn()}
-            onWallChanges={vi.fn().mockResolvedValue(undefined)}
-            onWallsChanged={vi.fn().mockResolvedValue(undefined)}
-            onAddWine={vi.fn().mockResolvedValue(undefined)}
-          />
-        </DragDropProvider>
-      </TooltipProvider>
-    );
+    const { container } = renderViewGrid({
+      wall,
+      cabinets: [cab],
+      wines,
+      onInterleavedShelfClick: onPullShelf,
+    });
 
     // Pull buttons: Top neck-first is 5+6, Bottom base-first is 6+5, 9-slot is 5+4, 8-slot is 4+4
     const topPullBtn = screen.getByRole("button", {

@@ -227,7 +227,7 @@ export function DecantTimerDialog({
   // Timer tick — derive "remaining" from the absolute end time so it stays
   // accurate even if the interval was throttled while backgrounded.
   useEffect(() => {
-    if (timerState !== "running") {
+    if (!open || timerState !== "running") {
       if (intervalRef.current) {
         clearInterval(intervalRef.current);
         intervalRef.current = null;
@@ -250,7 +250,7 @@ export function DecantTimerDialog({
         intervalRef.current = null;
       }
     };
-  }, [timerState]);
+  }, [open, timerState]);
 
   // On completion (whether reached in-app or rehydrated from a finished
   // background timer): clear the persisted timer + OS notifications and

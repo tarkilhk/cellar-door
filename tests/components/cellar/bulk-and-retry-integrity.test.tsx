@@ -2,82 +2,18 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, renderHook, act, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { Cabinet, Wall, Wine } from "@/types/wine";
+import {
+  makeCabinet as makeBaseCabinet,
+  makeWall as makeBaseWall,
+  makeWine as makeBaseWine,
+} from "../../helpers/fixtures";
 
-// ── Shared fixtures ───────────────────────────────────────────
-
-function makeWall(overrides: Partial<Wall> = {}): Wall {
-  return {
-    id: "w1",
-    userId: "u1",
-    name: "Main Wall",
-    location: "Home",
-    sortOrder: 0,
-    layoutMode: "grid",
-    zones: [],
-    revision: 1,
-    ...overrides,
-  };
-}
-
-function makeCabinet(overrides: Partial<Cabinet> = {}): Cabinet {
-  return {
-    id: "c1",
-    userId: "u1",
-    wallId: "w1",
-    zoneId: null,
-    name: "Case Rack",
-    rows: 2,
-    cols: 3,
-    depth: 1,
-    storageRows: [],
-    rowSizes: [],
-    rowConfigs: [],
-    sortOrder: 0,
-    revision: 1,
-    ...overrides,
-  };
-}
-
-function makeWine(overrides: Partial<Wine> = {}): Wine {
-  return {
-    id: "b1",
-    userId: "u1",
-    cabinetId: null,
-    barcode: "",
-    name: "Test Bordeaux",
-    winery: "Chateau Test",
-    region: "Bordeaux",
-    country: "France",
-    vintage: 2019,
-    type: "red",
-    sparkling: false,
-    bottleSize: "standard",
-    grapeVariety: "Merlot",
-    userRating: null,
-    imageUrl: "",
-    price: null,
-    retailPrice: null,
-    purchaseDate: "",
-    drinkBy: "",
-    notes: "",
-    description: "",
-    foodPairings: "",
-    alcohol: "",
-    row: null,
-    col: null,
-    depth: 0,
-    zone: "",
-    orientation: null,
-    tastingNotes: null,
-    disposition: "",
-    drinkWindow: "",
-    aiRatings: null,
-    tags: [],
-    addedAt: "2026-01-01T00:00:00Z",
-    updatedAt: "2026-01-01T00:00:00Z",
-    ...overrides,
-  };
-}
+const makeWall = (overrides: Partial<Wall> = {}) =>
+  makeBaseWall({ revision: 1, ...overrides });
+const makeCabinet = (overrides: Partial<Cabinet> = {}) =>
+  makeBaseCabinet({ name: "Case Rack", cols: 3, revision: 1, ...overrides });
+const makeWine = (overrides: Partial<Wine> = {}) =>
+  makeBaseWine({ cabinetId: null, name: "Test Bordeaux", winery: "Chateau Test", vintage: 2019, grapeVariety: "Merlot", row: null, col: null, ...overrides });
 
 // ── Mocks ─────────────────────────────────────────────────────
 

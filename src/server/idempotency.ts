@@ -92,7 +92,6 @@ export async function recordIdempotencyInTx(
   tx: {
     apiIdempotencyKey?: {
       create?: typeof prisma.apiIdempotencyKey.create;
-      upsert?: typeof prisma.apiIdempotencyKey.upsert;
     };
   },
   params: {
@@ -107,89 +106,21 @@ export async function recordIdempotencyInTx(
 ): Promise<void> {
   const clean = params.key.trim();
   if (!clean) return;
-  const store = tx.apiIdempotencyKey;
-  if (!store) return;
-  if (typeof store.create === "function") {
-    await store.create({
-      data: {
-        userId: params.userId,
-        key: clean,
-        method: params.method.toUpperCase(),
-        path: params.path,
-        requestHash: params.requestHash,
-        statusCode: params.statusCode,
-        response: params.body as Prisma.InputJsonValue,
-      },
-    });
-  } else if (typeof store.upsert === "function") {
-    await store.upsert({
-      where: {
-        userId_key_method_path: {
-          userId: params.userId,
-          key: clean,
-          method: params.method.toUpperCase(),
-          path: params.path,
-        },
-      },
-      update: {},
-      create: {
-        userId: params.userId,
-        key: clean,
-        method: params.method.toUpperCase(),
-        path: params.path,
-        requestHash: params.requestHash,
-        statusCode: params.statusCode,
-        response: params.body as Prisma.InputJsonValue,
-      },
-    });
-  }
+  const create = tx.apiIdempotencyKey?.create;
+  if (typeof create !== "function") return;
+  await create({
+    data: {
+      userId: params.userId,
+      key: clean,
+      method: params.method.toUpperCase(),
+      path: params.path,
+      requestHash: params.requestHash,
+      statusCode: params.statusCode,
+      response: params.body as Prisma.InputJsonValue,
+    },
+  });
 }
 
 export function isUniqueConstraintError(err: unknown): boolean {
   return (err as { code?: string } | null)?.code === "P2002";
-}
-
-// Backwards-compatible wrappers
-export async function findIdempotentResponse(
-  userId: string,
-  key: string | null | undefined,
-  method: string,
-  path: string
-): Promise<{ replayed: boolean; statusCode: number; body: unknown } | null> {
-  const res = await checkIdempotencyReplay(userId, key, method, path);
-  if (res.status !== "hit") return null;
-  return { replayed: true, statusCode: res.statusCode, body: res.body };
-}
-
-export async function saveIdempotentResponse(
-  userId: string,
-  key: string | null | undefined,
-  method: string,
-  path: string,
-  statusCode: number,
-  body: unknown,
-  requestHash: string = ""
-): Promise<void> {
-  const clean = key?.trim();
-  if (!clean) return;
-  await prisma.apiIdempotencyKey.upsert({
-    where: {
-      userId_key_method_path: {
-        userId,
-        key: clean,
-        method: method.toUpperCase(),
-        path,
-      },
-    },
-    update: {},
-    create: {
-      userId,
-      key: clean,
-      method: method.toUpperCase(),
-      path,
-      requestHash,
-      statusCode,
-      response: body as Prisma.InputJsonValue,
-    },
-  });
 }

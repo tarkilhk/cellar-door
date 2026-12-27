@@ -155,6 +155,7 @@ export function ImageCapture({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const cameraReqIdRef = useRef(0);
   // Tracks unmount so a late-resolving native camera promise can't try
   // to update state on a torn-down component (or worse, surface a stale
   // photo from a previous session).
@@ -236,6 +237,7 @@ export function ImageCapture({
 
   // Stop the camera stream
   const stopCamera = useCallback(() => {
+    cameraReqIdRef.current += 1;
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
@@ -251,12 +253,15 @@ export function ImageCapture({
   // camera intent on Capacitor when WebView's getUserMedia is blocked).
   const startCamera = useCallback(
     async (facing: "environment" | "user" = facingMode): Promise<boolean> => {
+      const reqId = ++cameraReqIdRef.current;
+      let acquiredStream: MediaStream | null = null;
       setCameraLoading(true);
       setCameraError(null);
       try {
         // Stop any existing stream first
         if (streamRef.current) {
           streamRef.current.getTracks().forEach((track) => track.stop());
+          streamRef.current = null;
         }
 
         if (!navigator.mediaDevices?.getUserMedia) {
@@ -271,6 +276,12 @@ export function ImageCapture({
           },
           audio: false,
         });
+        acquiredStream = stream;
+
+        if (unmountedRef.current || reqId !== cameraReqIdRef.current) {
+          stream.getTracks().forEach((track) => track.stop());
+          return false;
+        }
 
         streamRef.current = stream;
 
@@ -279,22 +290,45 @@ export function ImageCapture({
           await videoRef.current.play();
         }
 
+        if (unmountedRef.current || reqId !== cameraReqIdRef.current) {
+          stream.getTracks().forEach((track) => track.stop());
+          if (streamRef.current === stream) streamRef.current = null;
+          return false;
+        }
+
         setCameraActive(true);
         setFacingMode(facing);
         return true;
       } catch (err) {
+        if (acquiredStream) {
+          acquiredStream.getTracks().forEach((track) => track.stop());
+          if (streamRef.current === acquiredStream) {
+            streamRef.current = null;
+          }
+        }
+        if (videoRef.current && streamRef.current === null) {
+          videoRef.current.srcObject = null;
+        }
+        if (unmountedRef.current || reqId !== cameraReqIdRef.current) {
+          return false;
+        }
         // On native Capacitor we don't surface an error here — the caller falls
         // back to the native intent. On web we set a clear error (mapped from
         // the DOMException name). When the Permissions API says the site is
         // outright denied, no prompt will EVER appear, so say that instead
         // of implying a retry could ask.
         if (!isNative) {
-          setCameraError(await webCameraErrorMessage(err));
+          const msg = await webCameraErrorMessage(err);
+          if (!unmountedRef.current && reqId === cameraReqIdRef.current) {
+            setCameraError(msg);
+          }
         }
         setCameraActive(false);
         return false;
       } finally {
-        setCameraLoading(false);
+        if (!unmountedRef.current && reqId === cameraReqIdRef.current) {
+          setCameraLoading(false);
+        }
       }
     },
     [facingMode]

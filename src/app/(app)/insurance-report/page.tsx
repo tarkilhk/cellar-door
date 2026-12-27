@@ -38,20 +38,34 @@ export default function InsuranceReportPage() {
   const [wines, setWines] = useState<Wine[]>([]);
   const [walls, setWalls] = useState<Wall[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!userId) return;
+    if (!isPremium || !userId) {
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setLoadError(null);
     async function load() {
       try {
         const [w, wa] = await Promise.all([fetchWines(userId!), fetchWalls(userId!)]);
+        if (cancelled) return;
         setWines(w);
         setWalls(wa);
+      } catch (err) {
+        if (cancelled) return;
+        setLoadError(err instanceof Error ? err.message : "Failed to load collection data.");
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }
-    load();
-  }, [userId]);
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, isPremium]);
 
   const now = new Date();
   const reportDate = REPORT_DATE_FMT.format(now);
@@ -120,6 +134,20 @@ export default function InsuranceReportPage() {
     return (
       <div className="flex items-center justify-center min-h-[60vh]">
         <p className="text-muted-foreground">Loading collection data...</p>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="flex items-center justify-center min-h-[60vh]">
+        <div className="text-center space-y-2 max-w-md px-4">
+          <h2 className="text-lg font-semibold">Unable to Load Insurance Report</h2>
+          <p className="text-sm text-muted-foreground">{loadError}</p>
+          <Button variant="outline" onClick={() => window.location.reload()}>
+            Retry
+          </Button>
+        </div>
       </div>
     );
   }

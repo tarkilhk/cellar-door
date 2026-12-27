@@ -17,11 +17,8 @@ import type {
   BottleOrientation,
   BottleSize,
   Cabinet,
-  RowConfig,
-  RowSize,
   StorageRow,
   Wall,
-  WallZone,
 } from "@/types/wine";
 import { BOTTLE_SIZE_ORDER, isSparklingType } from "@/types/wine";
 import { WINE_TYPES } from "@/types/constants";
@@ -54,9 +51,6 @@ import {
   getExpectedOrientation,
   getRowCols,
   getRowDepth,
-  normalizeRowConfigs,
-  normalizeRowSizes,
-  normalizeWallZones,
   orientationPhrase,
 } from "@/lib/cellar/layout";
 import {
@@ -83,6 +77,8 @@ import {
   deleteWallLayout,
   inspectLayout,
   LAYOUT_CAPABILITIES,
+  toDomainCabinet,
+  toDomainWall,
   updateSectionLayout,
   updateWallLayout,
   type SectionCreatePayload,
@@ -144,6 +140,110 @@ function stripIdempotencyKey(args: Record<string, unknown>): Record<string, unkn
     if (k !== "idempotencyKey") rest[k] = v;
   }
   return rest;
+}
+
+interface McpIdempotencyCtx {
+  userId: string;
+  key?: string;
+  toolName: string;
+  requestHash: string;
+  replayMessage: string;
+}
+
+function makeMcpIdempotency(
+  userId: string,
+  toolName: string,
+  args: Record<string, unknown>,
+  replayMessage: string
+): McpIdempotencyCtx {
+  const key = typeof args.idempotencyKey === "string" ? args.idempotencyKey.trim() || undefined : undefined;
+  return {
+    userId,
+    key,
+    toolName,
+    requestHash: key ? hashIdempotentPayload(stripIdempotencyKey(args)) : "",
+    replayMessage,
+  };
+}
+
+async function checkMcpIdemReplay(ctx: McpIdempotencyCtx): Promise<McpToolResult | null> {
+  if (!ctx.key) return null;
+  const replay = await checkIdempotencyReplay(
+    ctx.userId,
+    ctx.key,
+    "MCP",
+    ctx.toolName,
+    ctx.requestHash
+  );
+  if (replay.status === "hit") {
+    return okResult(ctx.replayMessage, {
+      replayed: true,
+      ...(replay.body as Record<string, unknown>),
+    });
+  }
+  if (replay.status === "mismatch") {
+    return errResult(
+      "Idempotency key was already used with a different request payload.",
+      { code: "IDEMPOTENCY_CONFLICT" }
+    );
+  }
+  return null;
+}
+
+async function checkMcpIdemInTx(
+  tx: Parameters<typeof checkIdempotencyReplayInTx>[0],
+  ctx: McpIdempotencyCtx
+): Promise<Record<string, unknown> | null> {
+  if (!ctx.key) return null;
+  const txReplay = await checkIdempotencyReplayInTx(
+    tx,
+    ctx.userId,
+    ctx.key,
+    "MCP",
+    ctx.toolName,
+    ctx.requestHash
+  );
+  if (txReplay.status === "hit") {
+    return txReplay.body as Record<string, unknown>;
+  }
+  if (txReplay.status === "mismatch") {
+    throw new McpTxAbort(
+      "Idempotency key was already used with a different request payload.",
+      "IDEMPOTENCY_CONFLICT"
+    );
+  }
+  return null;
+}
+
+async function recordMcpIdemInTx(
+  tx: Parameters<typeof recordIdempotencyInTx>[0],
+  ctx: McpIdempotencyCtx,
+  body: Record<string, unknown>
+): Promise<void> {
+  if (!ctx.key) return;
+  await recordIdempotencyInTx(tx, {
+    userId: ctx.userId,
+    key: ctx.key,
+    method: "MCP",
+    path: ctx.toolName,
+    requestHash: ctx.requestHash,
+    statusCode: 200,
+    body,
+  });
+}
+
+async function handleMcpTxError(
+  err: unknown,
+  ctx: McpIdempotencyCtx
+): Promise<McpToolResult | null> {
+  if (ctx.key && (err instanceof McpTxAbort || isUniqueConstraintError(err))) {
+    const replayed = await checkMcpIdemReplay(ctx);
+    if (replayed) return replayed;
+  }
+  if (err instanceof McpTxAbort) {
+    return errResult(err.messageText, { code: err.code, ...(err.details ?? {}) });
+  }
+  return null;
 }
 
 function matchesJsonType(value: unknown, expected: string): boolean {
@@ -261,32 +361,8 @@ async function loadCellarContext(userId: string) {
     }),
   ]);
 
-  const walls: Wall[] = rawWalls.map((w) => ({
-    id: w.id,
-    userId: w.userId,
-    name: w.name,
-    location: w.location,
-    sortOrder: w.sortOrder,
-    layoutMode: w.layoutMode === "vertical" ? "vertical" : "grid",
-    zones: normalizeWallZones(w.zones as unknown as WallZone[] | undefined),
-    revision: w.revision ?? 1,
-  }));
-
-  const cabinets: Cabinet[] = rawCabinets.map((c) => ({
-    id: c.id,
-    userId: c.userId,
-    wallId: c.wallId,
-    zoneId: c.zoneId ?? null,
-    name: c.name,
-    rows: c.rows,
-    cols: c.cols,
-    depth: c.depth,
-    storageRows: Array.isArray(c.storageRows) ? (c.storageRows as unknown as StorageRow[]) : [],
-    rowSizes: normalizeRowSizes(c.rowSizes as unknown as RowSize[] | undefined, c.rows),
-    rowConfigs: normalizeRowConfigs(c.rowConfigs as unknown as RowConfig[] | undefined, c.rows),
-    sortOrder: c.sortOrder,
-    revision: c.revision ?? 1,
-  }));
+const walls: Wall[] = rawWalls.map(toDomainWall);
+  const cabinets: Cabinet[] = rawCabinets.map(toDomainCabinet);
 
   return { walls, cabinets };
 }
@@ -2027,29 +2103,14 @@ async function handleStoreBottle(
   userId: string,
   args: Record<string, unknown>
 ): Promise<McpToolResult> {
-  const idemKey = typeof args.idempotencyKey === "string" ? args.idempotencyKey.trim() : undefined;
-  const requestHash = idemKey ? hashIdempotentPayload(stripIdempotencyKey(args)) : "";
-  if (idemKey) {
-    const replay = await checkIdempotencyReplay(
-      userId,
-      idemKey,
-      "MCP",
-      "cellar_store_bottle",
-      requestHash
-    );
-    if (replay.status === "hit") {
-      return okResult(
-        "Replayed previously completed bottle store (idempotency hit).",
-        { replayed: true, ...(replay.body as Record<string, unknown>) }
-      );
-    }
-    if (replay.status === "mismatch") {
-      return errResult(
-        "Idempotency key was already used with a different request payload.",
-        { code: "IDEMPOTENCY_CONFLICT" }
-      );
-    }
-  }
+  const idem = makeMcpIdempotency(
+    userId,
+    "cellar_store_bottle",
+    args,
+    "Replayed previously completed bottle store (idempotency hit)."
+  );
+  const preReplay = await checkMcpIdemReplay(idem);
+  if (preReplay) return preReplay;
 
   const name = typeof args.name === "string" ? args.name.trim() : "";
   if (!name) return errResult("Field 'name' is required.", { code: "INVALID_ARGUMENTS" });
@@ -2311,27 +2372,9 @@ async function handleStoreBottle(
       // Recheck idempotency AFTER acquiring the lock so simultaneous identical
       // retries on a numbered slot replay the committed result instead of
       // failing with SLOT_OCCUPIED (#10).
-      if (idemKey) {
-        const txReplay = await checkIdempotencyReplayInTx(
-          tx,
-          userId,
-          idemKey,
-          "MCP",
-          "cellar_store_bottle",
-          requestHash
-        );
-        if (txReplay.status === "hit") {
-          return {
-            replayed: true as const,
-            payload: txReplay.body as Record<string, unknown>,
-          };
-        }
-        if (txReplay.status === "mismatch") {
-          throw new McpTxAbort(
-            "Idempotency key was already used with a different request payload.",
-            "IDEMPOTENCY_CONFLICT"
-          );
-        }
+      const txReplayBody = await checkMcpIdemInTx(tx, idem);
+      if (txReplayBody) {
+        return { replayed: true as const, payload: txReplayBody };
       }
 
       let finalCol = resolvedCol;
@@ -2461,13 +2504,13 @@ async function handleStoreBottle(
         location: loc,
       };
 
-      if (idemKey) {
+      if (idem.key) {
         await recordIdempotencyInTx(tx, {
           userId,
-          key: idemKey,
+          key: idem.key,
           method: "MCP",
           path: "cellar_store_bottle",
-          requestHash,
+          requestHash: idem.requestHash,
           statusCode: 201,
           body: resPayload,
         });
@@ -2477,10 +2520,7 @@ async function handleStoreBottle(
     });
 
     if (txOut.replayed) {
-      return okResult(
-        "Replayed previously completed bottle store (idempotency hit).",
-        { replayed: true, ...txOut.payload }
-      );
+      return okResult(idem.replayMessage, { replayed: true, ...txOut.payload });
     }
 
     return okResult(
@@ -2488,26 +2528,9 @@ async function handleStoreBottle(
       txOut.payload
     );
   } catch (err) {
-    if (idemKey && (err instanceof McpTxAbort || isUniqueConstraintError(err))) {
-      const replay = await checkIdempotencyReplay(
-        userId,
-        idemKey,
-        "MCP",
-        "cellar_store_bottle",
-        requestHash
-      );
-      if (replay.status === "hit") {
-        return okResult(
-          "Replayed previously completed bottle store (idempotency hit).",
-          { replayed: true, ...(replay.body as Record<string, unknown>) }
-        );
-      }
-      if (replay.status === "mismatch") {
-        return errResult(
-          "Idempotency key was already used with a different request payload.",
-          { code: "IDEMPOTENCY_CONFLICT" }
-        );
-      }
+    if (idem.key && (err instanceof McpTxAbort || isUniqueConstraintError(err))) {
+      const replayed = await checkMcpIdemReplay(idem);
+      if (replayed) return replayed;
     }
     if (err instanceof McpTxAbort) {
       const needsAlts =
@@ -2557,30 +2580,14 @@ async function handleUpdateBottle(
   userId: string,
   args: Record<string, unknown>
 ): Promise<McpToolResult> {
-  const idemKey =
-    typeof args.idempotencyKey === "string" ? args.idempotencyKey.trim() : undefined;
-  const requestHash = idemKey ? hashIdempotentPayload(stripIdempotencyKey(args)) : "";
-  if (idemKey) {
-    const replay = await checkIdempotencyReplay(
-      userId,
-      idemKey,
-      "MCP",
-      "cellar_update_bottle",
-      requestHash
-    );
-    if (replay.status === "hit") {
-      return okResult("Replayed previously completed bottle update (idempotency hit).", {
-        replayed: true,
-        ...(replay.body as Record<string, unknown>),
-      });
-    }
-    if (replay.status === "mismatch") {
-      return errResult(
-        "Idempotency key was already used with a different request payload.",
-        { code: "IDEMPOTENCY_CONFLICT" }
-      );
-    }
-  }
+  const idem = makeMcpIdempotency(
+    userId,
+    "cellar_update_bottle",
+    args,
+    "Replayed previously completed bottle update (idempotency hit)."
+  );
+  const preReplay = await checkMcpIdemReplay(idem);
+  if (preReplay) return preReplay;
 
   const bottleId = typeof args.bottleId === "string" ? args.bottleId.trim() : "";
   if (!bottleId) {
@@ -2798,27 +2805,9 @@ async function handleUpdateBottle(
     const txOut = await prisma.$transaction(async (tx) => {
       await lockWineForUpdate(tx, bottleId);
 
-      if (idemKey) {
-        const txReplay = await checkIdempotencyReplayInTx(
-          tx,
-          userId,
-          idemKey,
-          "MCP",
-          "cellar_update_bottle",
-          requestHash
-        );
-        if (txReplay.status === "hit") {
-          return {
-            replayed: true as const,
-            payload: txReplay.body as Record<string, unknown>,
-          };
-        }
-        if (txReplay.status === "mismatch") {
-          throw new McpTxAbort(
-            "Idempotency key was already used with a different request payload.",
-            "IDEMPOTENCY_CONFLICT"
-          );
-        }
+      const txReplayBody = await checkMcpIdemInTx(tx, idem);
+      if (txReplayBody) {
+        return { replayed: true as const, payload: txReplayBody };
       }
 
       const live = await tx.wine.findFirst({ where: { id: bottleId, userId } });
@@ -2971,26 +2960,13 @@ async function handleUpdateBottle(
         location: loc,
       };
 
-      if (idemKey) {
-        await recordIdempotencyInTx(tx, {
-          userId,
-          key: idemKey,
-          method: "MCP",
-          path: "cellar_update_bottle",
-          requestHash,
-          statusCode: 200,
-          body: resPayload,
-        });
-      }
+      await recordMcpIdemInTx(tx, idem, resPayload);
 
       return { replayed: false as const, payload: resPayload };
     });
 
     if (txOut.replayed) {
-      return okResult("Replayed previously completed bottle update (idempotency hit).", {
-        replayed: true,
-        ...txOut.payload,
-      });
+      return okResult(idem.replayMessage, { replayed: true, ...txOut.payload });
     }
 
     const changedList = (txOut.payload.changedFields as string[]).join(", ");
@@ -3002,30 +2978,8 @@ async function handleUpdateBottle(
       txOut.payload
     );
   } catch (err) {
-    if (idemKey && (err instanceof McpTxAbort || isUniqueConstraintError(err))) {
-      const replay = await checkIdempotencyReplay(
-        userId,
-        idemKey,
-        "MCP",
-        "cellar_update_bottle",
-        requestHash
-      );
-      if (replay.status === "hit") {
-        return okResult("Replayed previously completed bottle update (idempotency hit).", {
-          replayed: true,
-          ...(replay.body as Record<string, unknown>),
-        });
-      }
-      if (replay.status === "mismatch") {
-        return errResult(
-          "Idempotency key was already used with a different request payload.",
-          { code: "IDEMPOTENCY_CONFLICT" }
-        );
-      }
-    }
-    if (err instanceof McpTxAbort) {
-      return errResult(err.messageText, { code: err.code, ...(err.details ?? {}) });
-    }
+    const handled = await handleMcpTxError(err, idem);
+    if (handled) return handled;
     throw err;
   }
 }
@@ -3034,30 +2988,14 @@ async function handleSetBottleImage(
   userId: string,
   args: Record<string, unknown>
 ): Promise<McpToolResult> {
-  const idemKey =
-    typeof args.idempotencyKey === "string" ? args.idempotencyKey.trim() : undefined;
-  const requestHash = idemKey ? hashIdempotentPayload(stripIdempotencyKey(args)) : "";
-  if (idemKey) {
-    const replay = await checkIdempotencyReplay(
-      userId,
-      idemKey,
-      "MCP",
-      "cellar_set_bottle_image",
-      requestHash
-    );
-    if (replay.status === "hit") {
-      return okResult("Replayed previously completed bottle image update (idempotency hit).", {
-        replayed: true,
-        ...(replay.body as Record<string, unknown>),
-      });
-    }
-    if (replay.status === "mismatch") {
-      return errResult(
-        "Idempotency key was already used with a different request payload.",
-        { code: "IDEMPOTENCY_CONFLICT" }
-      );
-    }
-  }
+  const idem = makeMcpIdempotency(
+    userId,
+    "cellar_set_bottle_image",
+    args,
+    "Replayed previously completed bottle image update (idempotency hit)."
+  );
+  const preReplay = await checkMcpIdemReplay(idem);
+  if (preReplay) return preReplay;
 
   const bottleId = typeof args.bottleId === "string" ? args.bottleId.trim() : "";
   if (!bottleId) {
@@ -3127,27 +3065,9 @@ async function handleSetBottleImage(
     const txOut = await prisma.$transaction(async (tx) => {
       await lockWineForUpdate(tx, bottleId);
 
-      if (idemKey) {
-        const txReplay = await checkIdempotencyReplayInTx(
-          tx,
-          userId,
-          idemKey,
-          "MCP",
-          "cellar_set_bottle_image",
-          requestHash
-        );
-        if (txReplay.status === "hit") {
-          return {
-            replayed: true as const,
-            payload: txReplay.body as Record<string, unknown>,
-          };
-        }
-        if (txReplay.status === "mismatch") {
-          throw new McpTxAbort(
-            "Idempotency key was already used with a different request payload.",
-            "IDEMPOTENCY_CONFLICT"
-          );
-        }
+      const txReplayBody = await checkMcpIdemInTx(tx, idem);
+      if (txReplayBody) {
+        return { replayed: true as const, payload: txReplayBody };
       }
 
       const live = await tx.wine.findFirst({ where: { id: bottleId, userId } });
@@ -3234,26 +3154,13 @@ async function handleSetBottleImage(
         bottle: formattedBottle,
       };
 
-      if (idemKey) {
-        await recordIdempotencyInTx(tx, {
-          userId,
-          key: idemKey,
-          method: "MCP",
-          path: "cellar_set_bottle_image",
-          requestHash,
-          statusCode: 200,
-          body: resPayload,
-        });
-      }
+      await recordMcpIdemInTx(tx, idem, resPayload);
 
       return { replayed: false as const, payload: resPayload };
     });
 
     if (txOut.replayed) {
-      return okResult("Replayed previously completed bottle image update (idempotency hit).", {
-        replayed: true,
-        ...txOut.payload,
-      });
+      return okResult(idem.replayMessage, { replayed: true, ...txOut.payload });
     }
 
     const b = txOut.payload.bottle as { name: string; vintage: number | null; hasImage: boolean };
@@ -3268,30 +3175,8 @@ async function handleSetBottleImage(
       txOut.payload
     );
   } catch (err) {
-    if (idemKey && (err instanceof McpTxAbort || isUniqueConstraintError(err))) {
-      const replay = await checkIdempotencyReplay(
-        userId,
-        idemKey,
-        "MCP",
-        "cellar_set_bottle_image",
-        requestHash
-      );
-      if (replay.status === "hit") {
-        return okResult("Replayed previously completed bottle image update (idempotency hit).", {
-          replayed: true,
-          ...(replay.body as Record<string, unknown>),
-        });
-      }
-      if (replay.status === "mismatch") {
-        return errResult(
-          "Idempotency key was already used with a different request payload.",
-          { code: "IDEMPOTENCY_CONFLICT" }
-        );
-      }
-    }
-    if (err instanceof McpTxAbort) {
-      return errResult(err.messageText, { code: err.code, ...(err.details ?? {}) });
-    }
+    const handled = await handleMcpTxError(err, idem);
+    if (handled) return handled;
     throw err;
   }
 }
@@ -3300,29 +3185,14 @@ async function handleMoveBottle(
   userId: string,
   args: Record<string, unknown>
 ): Promise<McpToolResult> {
-  const idemKey = typeof args.idempotencyKey === "string" ? args.idempotencyKey.trim() : undefined;
-  const requestHash = idemKey ? hashIdempotentPayload(stripIdempotencyKey(args)) : "";
-  if (idemKey) {
-    const replay = await checkIdempotencyReplay(
-      userId,
-      idemKey,
-      "MCP",
-      "cellar_move_bottle",
-      requestHash
-    );
-    if (replay.status === "hit") {
-      return okResult("Replayed previously completed move (idempotency hit).", {
-        replayed: true,
-        ...(replay.body as Record<string, unknown>),
-      });
-    }
-    if (replay.status === "mismatch") {
-      return errResult(
-        "Idempotency key was already used with a different request payload.",
-        { code: "IDEMPOTENCY_CONFLICT" }
-      );
-    }
-  }
+  const idem = makeMcpIdempotency(
+    userId,
+    "cellar_move_bottle",
+    args,
+    "Replayed previously completed move (idempotency hit)."
+  );
+  const preReplay = await checkMcpIdemReplay(idem);
+  if (preReplay) return preReplay;
 
   const bottleId = typeof args.bottleId === "string" ? args.bottleId.trim() : "";
   if (!bottleId) return errResult("Field 'bottleId' is required.");
@@ -3372,17 +3242,6 @@ async function handleMoveBottle(
   }
 
   const { walls, cabinets } = await loadCellarContext(userId);
-  const previousLocation = describeWineLocation(
-    {
-      cabinetId: existing.cabinetId,
-      row: existing.row,
-      col: existing.col,
-      depth: existing.depth,
-      orientation: (existing.orientation as BottleOrientation | null) ?? null,
-    },
-    cabinets,
-    walls
-  );
 
   if (args.unplace === true) {
     try {
@@ -3390,24 +3249,9 @@ async function handleMoveBottle(
         // Lock the bottle row FIRST so concurrent moves/unplaces serialize.
         await lockWineForUpdate(tx, bottleId);
 
-        if (idemKey) {
-          const txReplay = await checkIdempotencyReplayInTx(
-            tx,
-            userId,
-            idemKey,
-            "MCP",
-            "cellar_move_bottle",
-            requestHash
-          );
-          if (txReplay.status === "hit") {
-            return { replayed: true as const, payload: txReplay.body as Record<string, unknown> };
-          }
-          if (txReplay.status === "mismatch") {
-            throw new McpTxAbort(
-              "Idempotency key was already used with a different request payload.",
-              "IDEMPOTENCY_CONFLICT"
-            );
-          }
+        const txReplayBody = await checkMcpIdemInTx(tx, idem);
+        if (txReplayBody) {
+          return { replayed: true as const, payload: txReplayBody };
         }
 
         const liveWine = await tx.wine.findFirst({ where: { id: bottleId, userId } });
@@ -3447,60 +3291,39 @@ async function handleMoveBottle(
           await tx.wine.update({ where: { id: bottleId }, data: unplaceData });
         }
 
+        const livePreviousLocation = describeWineLocation(
+          {
+            cabinetId: liveWine.cabinetId,
+            row: liveWine.row,
+            col: liveWine.col,
+            depth: liveWine.depth,
+            orientation: (liveWine.orientation as BottleOrientation | null) ?? null,
+          },
+          cabinets,
+          walls
+        );
+
         const resPayload = {
           bottleId,
-          previousLocation,
+          name: liveWine.name,
+          previousLocation: livePreviousLocation,
           newLocation: describeWineLocation(
             { cabinetId: null, row: null, col: null, depth: 0, orientation: null },
             cabinets,
             walls
           ),
         };
-        if (idemKey) {
-          await recordIdempotencyInTx(tx, {
-            userId,
-            key: idemKey,
-            method: "MCP",
-            path: "cellar_move_bottle",
-            requestHash,
-            statusCode: 200,
-            body: resPayload,
-          });
-        }
+        await recordMcpIdemInTx(tx, idem, resPayload);
         return { replayed: false as const, payload: resPayload };
       });
       if (txOut.replayed) {
-        return okResult("Replayed previously completed move (idempotency hit).", {
-          replayed: true,
-          ...txOut.payload,
-        });
+        return okResult(idem.replayMessage, { replayed: true, ...txOut.payload });
       }
-      return okResult(`Unplaced ${existing.name} (was at ${previousLocation.fullText}).`, txOut.payload);
+      const unplacedPrev = txOut.payload.previousLocation as { fullText: string };
+      return okResult(`Unplaced ${String(txOut.payload.name ?? existing.name)} (was at ${unplacedPrev.fullText}).`, txOut.payload);
     } catch (err) {
-      if (idemKey && (err instanceof McpTxAbort || isUniqueConstraintError(err))) {
-        const replay = await checkIdempotencyReplay(
-          userId,
-          idemKey,
-          "MCP",
-          "cellar_move_bottle",
-          requestHash
-        );
-        if (replay.status === "hit") {
-          return okResult("Replayed previously completed move (idempotency hit).", {
-            replayed: true,
-            ...(replay.body as Record<string, unknown>),
-          });
-        }
-        if (replay.status === "mismatch") {
-          return errResult(
-            "Idempotency key was already used with a different request payload.",
-            { code: "IDEMPOTENCY_CONFLICT" }
-          );
-        }
-      }
-      if (err instanceof McpTxAbort) {
-        return errResult(err.messageText, { code: err.code, ...(err.details ?? {}) });
-      }
+      const handled = await handleMcpTxError(err, idem);
+      if (handled) return handled;
       throw err;
     }
   }
@@ -3601,24 +3424,9 @@ async function handleMoveBottle(
       await lockWineForUpdate(tx, bottleId);
       await lockCabinetForUpdate(tx, targetCab.id);
 
-      if (idemKey) {
-        const txReplay = await checkIdempotencyReplayInTx(
-          tx,
-          userId,
-          idemKey,
-          "MCP",
-          "cellar_move_bottle",
-          requestHash
-        );
-        if (txReplay.status === "hit") {
-          return { replayed: true as const, payload: txReplay.body as Record<string, unknown> };
-        }
-        if (txReplay.status === "mismatch") {
-          throw new McpTxAbort(
-            "Idempotency key was already used with a different request payload.",
-            "IDEMPOTENCY_CONFLICT"
-          );
-        }
+      const txReplayBody = await checkMcpIdemInTx(tx, idem);
+      if (txReplayBody) {
+        return { replayed: true as const, payload: txReplayBody };
       }
 
       const liveCab = await tx.cabinet.findFirst({
@@ -3674,11 +3482,12 @@ async function handleMoveBottle(
         finalCol = allocated;
       }
 
+      const liveBottleSize = (liveWine.bottleSize || "standard") as BottleSize;
       const check = await checkSlotPlacementAvailable(tx, userId, liveCab, {
         row: targetRow,
         col: finalCol,
         depth: liveSr ? 0 : targetDepth,
-        bottleSize,
+        bottleSize: liveBottleSize,
         excludeWineId: bottleId,
         checkFit: true,
       });
@@ -3716,6 +3525,18 @@ async function handleMoveBottle(
         });
       }
 
+      const livePreviousLocation = describeWineLocation(
+        {
+          cabinetId: liveWine.cabinetId,
+          row: liveWine.row,
+          col: liveWine.col,
+          depth: liveWine.depth,
+          orientation: (liveWine.orientation as BottleOrientation | null) ?? null,
+        },
+        cabinets,
+        walls
+      );
+
       const newLocation = describeWineLocation(
         {
           cabinetId: destData.cabinetId,
@@ -3730,55 +3551,26 @@ async function handleMoveBottle(
 
       const resPayload = {
         bottleId,
-        name: existing.name,
-        previousLocation,
+        name: liveWine.name,
+        previousLocation: livePreviousLocation,
         newLocation,
       };
 
-      if (idemKey) {
-        await recordIdempotencyInTx(tx, {
-          userId,
-          key: idemKey,
-          method: "MCP",
-          path: "cellar_move_bottle",
-          requestHash,
-          statusCode: 200,
-          body: resPayload,
-        });
-      }
+      await recordMcpIdemInTx(tx, idem, resPayload);
 
       return { replayed: false as const, payload: resPayload };
     });
 
     if (txOut.replayed) {
-      return okResult("Replayed previously completed move (idempotency hit).", {
-        replayed: true,
-        ...txOut.payload,
-      });
+      return okResult(idem.replayMessage, { replayed: true, ...txOut.payload });
     }
 
-    return okResult(`Moved ${existing.name} to ${txOut.payload.newLocation.fullText}.`, txOut.payload);
+    const movedLoc = txOut.payload.newLocation as { fullText: string };
+    return okResult(`Moved ${String(txOut.payload.name ?? existing.name)} to ${movedLoc.fullText}.`, txOut.payload);
   } catch (err) {
-    if (idemKey && (err instanceof McpTxAbort || isUniqueConstraintError(err))) {
-      const replay = await checkIdempotencyReplay(
-        userId,
-        idemKey,
-        "MCP",
-        "cellar_move_bottle",
-        requestHash
-      );
-      if (replay.status === "hit") {
-        return okResult("Replayed previously completed move (idempotency hit).", {
-          replayed: true,
-          ...(replay.body as Record<string, unknown>),
-        });
-      }
-      if (replay.status === "mismatch") {
-        return errResult(
-          "Idempotency key was already used with a different request payload.",
-          { code: "IDEMPOTENCY_CONFLICT" }
-        );
-      }
+    if (idem.key && (err instanceof McpTxAbort || isUniqueConstraintError(err))) {
+      const replayed = await checkMcpIdemReplay(idem);
+      if (replayed) return replayed;
     }
     if (err instanceof McpTxAbort) {
       const needsAlts =
@@ -3802,29 +3594,14 @@ async function handleConsumeBottle(
   userId: string,
   args: Record<string, unknown>
 ): Promise<McpToolResult> {
-  const idemKey = typeof args.idempotencyKey === "string" ? args.idempotencyKey.trim() : undefined;
-  const requestHash = idemKey ? hashIdempotentPayload(stripIdempotencyKey(args)) : "";
-  if (idemKey) {
-    const replay = await checkIdempotencyReplay(
-      userId,
-      idemKey,
-      "MCP",
-      "cellar_consume_bottle",
-      requestHash
-    );
-    if (replay.status === "hit") {
-      return okResult("Replayed previously recorded consumption (idempotency hit).", {
-        replayed: true,
-        ...(replay.body as Record<string, unknown>),
-      });
-    }
-    if (replay.status === "mismatch") {
-      return errResult(
-        "Idempotency key was already used with a different request payload.",
-        { code: "IDEMPOTENCY_CONFLICT" }
-      );
-    }
-  }
+  const idem = makeMcpIdempotency(
+    userId,
+    "cellar_consume_bottle",
+    args,
+    "Replayed previously recorded consumption (idempotency hit)."
+  );
+  const preReplay = await checkMcpIdemReplay(idem);
+  if (preReplay) return preReplay;
 
   const bottleId = typeof args.bottleId === "string" ? args.bottleId.trim() : "";
   if (!bottleId) return errResult("Field 'bottleId' is required.");
@@ -3856,17 +3633,6 @@ async function handleConsumeBottle(
   }
 
   const { walls, cabinets } = await loadCellarContext(userId);
-  const freedLocation = describeWineLocation(
-    {
-      cabinetId: wine.cabinetId,
-      row: wine.row,
-      col: wine.col,
-      depth: wine.depth,
-      orientation: (wine.orientation as BottleOrientation | null) ?? null,
-    },
-    cabinets,
-    walls
-  );
 
   const reason =
     typeof args.reason === "string" && args.reason.trim()
@@ -3885,9 +3651,43 @@ async function handleConsumeBottle(
   }
 
   try {
-    const payload = await prisma.$transaction(async (tx) => {
+    const txOut = await prisma.$transaction(async (tx) => {
+      await lockWineForUpdate(tx, bottleId);
+
+      const txReplayBody = await checkMcpIdemInTx(tx, idem);
+      if (txReplayBody) {
+        return { replayed: true as const, payload: txReplayBody };
+      }
+
+      const liveWine = await tx.wine.findFirst({ where: { id: bottleId, userId } });
+      if (!liveWine) {
+        throw new McpTxAbort(
+          `Bottle '${bottleId}' was already consumed or removed.`,
+          "ALREADY_CONSUMED"
+        );
+      }
+
       const expectedWhere: Record<string, unknown> = { id: bottleId, userId };
       if (exp && typeof exp === "object") {
+        if (
+          (exp.cabinetId !== undefined && liveWine.cabinetId !== exp.cabinetId) ||
+          (exp.row !== undefined && liveWine.row !== exp.row) ||
+          (exp.col !== undefined && liveWine.col !== exp.col) ||
+          (exp.depth !== undefined && liveWine.depth !== exp.depth)
+        ) {
+          throw new McpTxAbort(
+            "Bottle location has changed since it was last read. Verify the bottle before consuming.",
+            "STALE_STATE",
+            {
+              actualLocation: {
+                cabinetId: liveWine.cabinetId,
+                row: liveWine.row,
+                col: liveWine.col,
+                depth: liveWine.depth,
+              },
+            }
+          );
+        }
         if (exp.cabinetId !== undefined) expectedWhere.cabinetId = exp.cabinetId;
         if (exp.row !== undefined) expectedWhere.row = exp.row;
         if (exp.col !== undefined) expectedWhere.col = exp.col;
@@ -3914,39 +3714,23 @@ async function handleConsumeBottle(
           );
         }
       } else {
-        const live = await tx.wine.findFirst({ where: { id: bottleId, userId } });
-        if (!live) {
-          throw new McpTxAbort(
-            `Bottle '${bottleId}' was already consumed or removed.`,
-            "ALREADY_CONSUMED"
-          );
-        }
-        if (
-          exp &&
-          typeof exp === "object" &&
-          ((exp.cabinetId !== undefined && live.cabinetId !== exp.cabinetId) ||
-            (exp.row !== undefined && live.row !== exp.row) ||
-            (exp.col !== undefined && live.col !== exp.col) ||
-            (exp.depth !== undefined && live.depth !== exp.depth))
-        ) {
-          throw new McpTxAbort(
-            "Bottle location has changed since it was last read. Verify the bottle before consuming.",
-            "STALE_STATE",
-            {
-              actualLocation: {
-                cabinetId: live.cabinetId,
-                row: live.row,
-                col: live.col,
-                depth: live.depth,
-              },
-            }
-          );
-        }
         await tx.wine.delete({ where: { id: bottleId } });
       }
 
+      const liveFreedLocation = describeWineLocation(
+        {
+          cabinetId: liveWine.cabinetId,
+          row: liveWine.row,
+          col: liveWine.col,
+          depth: liveWine.depth,
+          orientation: (liveWine.orientation as BottleOrientation | null) ?? null,
+        },
+        cabinets,
+        walls
+      );
+
       const createdHistory = await tx.wineHistory.create({
-        data: wineHistoryData(userId, wine, {
+        data: wineHistoryData(userId, liveWine, {
           reason,
           consumeRating: rating,
           consumeNotes: notes,
@@ -3958,61 +3742,35 @@ async function handleConsumeBottle(
         consumed: true,
         bottleId,
         historyId: createdHistory.id,
-        name: wine.name,
-        vintage: wine.vintage,
-        bottleSize: wine.bottleSize,
+        name: liveWine.name,
+        vintage: liveWine.vintage,
+        bottleSize: liveWine.bottleSize,
         reason,
         removedAt:
           createdHistory.removedAt instanceof Date
             ? createdHistory.removedAt.toISOString()
             : (parsedConsumedAt.date?.toISOString() ?? new Date().toISOString()),
-        freedLocation,
+        freedLocation: liveFreedLocation,
       };
 
-      if (idemKey) {
-        await recordIdempotencyInTx(tx, {
-          userId,
-          key: idemKey,
-          method: "MCP",
-          path: "cellar_consume_bottle",
-          requestHash,
-          statusCode: 200,
-          body: resPayload,
-        });
-      }
+      await recordMcpIdemInTx(tx, idem, resPayload);
 
-      return resPayload;
+      return { replayed: false as const, payload: resPayload };
     });
 
+    if (txOut.replayed) {
+      return okResult(idem.replayMessage, { replayed: true, ...txOut.payload });
+    }
+
+    const p = txOut.payload;
+    const loc = p.freedLocation as { fullText: string };
     return okResult(
-      `Recorded ${wine.vintage ? `${wine.vintage} ` : ""}${wine.name} [${wine.bottleSize}] as '${reason}' in history and freed ${freedLocation.fullText}.`,
-      payload
+      `Recorded ${p.vintage ? `${p.vintage} ` : ""}${p.name} [${p.bottleSize}] as '${reason}' in history and freed ${loc.fullText}.`,
+      p
     );
   } catch (err) {
-    if (err instanceof McpTxAbort) {
-      return errResult(err.messageText, { code: err.code, ...(err.details ?? {}) });
-    }
-    if (idemKey && isUniqueConstraintError(err)) {
-      const replay = await checkIdempotencyReplay(
-        userId,
-        idemKey,
-        "MCP",
-        "cellar_consume_bottle",
-        requestHash
-      );
-      if (replay.status === "hit") {
-        return okResult("Replayed previously recorded consumption (idempotency hit).", {
-          replayed: true,
-          ...(replay.body as Record<string, unknown>),
-        });
-      }
-      if (replay.status === "mismatch") {
-        return errResult(
-          "Idempotency key was already used with a different request payload.",
-          { code: "IDEMPOTENCY_CONFLICT" }
-        );
-      }
-    }
+    const handled = await handleMcpTxError(err, idem);
+    if (handled) return handled;
     const code = (err as { code?: string })?.code;
     if (code === "P2025") {
       return errResult(`Bottle '${bottleId}' was already consumed or removed.`, {
@@ -4027,30 +3785,14 @@ async function handleRestoreBottle(
   userId: string,
   args: Record<string, unknown>
 ): Promise<McpToolResult> {
-  const idemKey =
-    typeof args.idempotencyKey === "string" ? args.idempotencyKey.trim() : undefined;
-  const requestHash = idemKey ? hashIdempotentPayload(stripIdempotencyKey(args)) : "";
-  if (idemKey) {
-    const replay = await checkIdempotencyReplay(
-      userId,
-      idemKey,
-      "MCP",
-      "cellar_restore_bottle",
-      requestHash
-    );
-    if (replay.status === "hit") {
-      return okResult("Replayed previously completed restore (idempotency hit).", {
-        replayed: true,
-        ...(replay.body as Record<string, unknown>),
-      });
-    }
-    if (replay.status === "mismatch") {
-      return errResult(
-        "Idempotency key was already used with a different request payload.",
-        { code: "IDEMPOTENCY_CONFLICT" }
-      );
-    }
-  }
+  const idem = makeMcpIdempotency(
+    userId,
+    "cellar_restore_bottle",
+    args,
+    "Replayed previously completed restore (idempotency hit)."
+  );
+  const preReplay = await checkMcpIdemReplay(idem);
+  if (preReplay) return preReplay;
 
   const historyId = typeof args.historyId === "string" ? args.historyId.trim() : "";
   if (!historyId) {
@@ -4066,27 +3808,9 @@ async function handleRestoreBottle(
       // an idempotencyKey) serialize cleanly before any check or mutation (#29).
       await lockHistoryForUpdate(tx, historyId);
 
-      if (idemKey) {
-        const txReplay = await checkIdempotencyReplayInTx(
-          tx,
-          userId,
-          idemKey,
-          "MCP",
-          "cellar_restore_bottle",
-          requestHash
-        );
-        if (txReplay.status === "hit") {
-          return {
-            replayed: true as const,
-            payload: txReplay.body as Record<string, unknown>,
-          };
-        }
-        if (txReplay.status === "mismatch") {
-          throw new McpTxAbort(
-            "Idempotency key was already used with a different request payload.",
-            "IDEMPOTENCY_CONFLICT"
-          );
-        }
+      const txReplayBody = await checkMcpIdemInTx(tx, idem);
+      if (txReplayBody) {
+        return { replayed: true as const, payload: txReplayBody };
       }
 
       const restored = await restoreBottleFromHistoryTx(
@@ -4150,26 +3874,13 @@ async function handleRestoreBottle(
         updatedAt: toIsoOrNull(created.updatedAt),
       };
 
-      if (idemKey) {
-        await recordIdempotencyInTx(tx, {
-          userId,
-          key: idemKey,
-          method: "MCP",
-          path: "cellar_restore_bottle",
-          requestHash,
-          statusCode: 200,
-          body: resPayload,
-        });
-      }
+      await recordMcpIdemInTx(tx, idem, resPayload);
 
       return { replayed: false as const, payload: resPayload };
     });
 
     if (txOut.replayed) {
-      return okResult("Replayed previously completed restore (idempotency hit).", {
-        replayed: true,
-        ...txOut.payload,
-      });
+      return okResult(idem.replayMessage, { replayed: true, ...txOut.payload });
     }
 
     const p = txOut.payload;
@@ -4183,30 +3894,8 @@ async function handleRestoreBottle(
       p
     );
   } catch (err) {
-    if (idemKey && (err instanceof McpTxAbort || isUniqueConstraintError(err))) {
-      const replay = await checkIdempotencyReplay(
-        userId,
-        idemKey,
-        "MCP",
-        "cellar_restore_bottle",
-        requestHash
-      );
-      if (replay.status === "hit") {
-        return okResult("Replayed previously completed restore (idempotency hit).", {
-          replayed: true,
-          ...(replay.body as Record<string, unknown>),
-        });
-      }
-      if (replay.status === "mismatch") {
-        return errResult(
-          "Idempotency key was already used with a different request payload.",
-          { code: "IDEMPOTENCY_CONFLICT" }
-        );
-      }
-    }
-    if (err instanceof McpTxAbort) {
-      return errResult(err.messageText, { code: err.code, ...(err.details ?? {}) });
-    }
+    const handled = await handleMcpTxError(err, idem);
+    if (handled) return handled;
     const code = (err as { code?: string })?.code;
     if (code === "P2025") {
       return errResult(`History entry '${historyId}' was already restored or deleted.`, {

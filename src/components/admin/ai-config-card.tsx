@@ -204,7 +204,7 @@ function ProviderSlotEditor({
               setFetchError(null);
               setTestResult(null);
               setCustomModelMode(false);
-              onChange({ ...slot, provider: v as ProviderSlot["provider"], model: "" });
+              onChange({ ...slot, provider: v as ProviderSlot["provider"], apiKey: "", baseUrl: "", model: "" });
             }}
           >
             <SelectTrigger className="h-8 text-xs">

@@ -21,7 +21,7 @@
  * safe to re-run. Never logs key material.
  */
 import { prisma } from "@/lib/db";
-import { encrypt, decrypt } from "@/lib/encryption";
+import { encrypt, decrypt, looksEncrypted } from "@/lib/encryption";
 
 const KEY_COLUMNS = [
   "textApiKey",
@@ -51,13 +51,13 @@ try {
   process.exit(1);
 }
 
-/** A value is "already encrypted" iff it decrypts cleanly with the current key. */
-function isEncrypted(value: string): boolean {
+/** Classify a stored column so wrong-key ciphertext is never double-encrypted. */
+function classifyStoredKey(value: string): "encrypted" | "wrong-key" | "plaintext" {
   try {
     decrypt(value);
-    return true;
+    return "encrypted";
   } catch {
-    return false;
+    return looksEncrypted(value) ? "wrong-key" : "plaintext";
   }
 }
 
@@ -69,6 +69,7 @@ async function main() {
   }
 
   const update: Record<string, string> = {};
+  const wrongKeyCols: string[] = [];
   const rowAsRecord = row as unknown as Record<string, string | null>;
 
   for (const col of KEY_COLUMNS) {
@@ -77,12 +78,24 @@ async function main() {
       console.log(`  ${col}: empty — skip`);
       continue;
     }
-    if (isEncrypted(val)) {
+    const status = classifyStoredKey(val);
+    if (status === "encrypted") {
       console.log(`  ${col}: already encrypted — skip`);
+      continue;
+    }
+    if (status === "wrong-key") {
+      wrongKeyCols.push(col);
+      console.error(`  ${col}: already encrypted with a DIFFERENT ENCRYPTION_KEY — refusing to double-encrypt`);
       continue;
     }
     update[col] = encrypt(val);
     console.log(`  ${col}: plaintext (len ${val.length}) → encrypting`);
+  }
+
+  if (wrongKeyCols.length > 0) {
+    throw new Error(
+      `Refusing to write: ${wrongKeyCols.join(", ")} appear encrypted with a different ENCRYPTION_KEY.`
+    );
   }
 
   if (Object.keys(update).length === 0) {

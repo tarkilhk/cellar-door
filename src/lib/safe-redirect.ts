@@ -10,5 +10,14 @@ export function safeNextPath(
   value: string | null | undefined,
   fallback = "/"
 ): string {
-  return value && /^\/[^/\\]/.test(value) ? value : fallback;
+  if (!value || /[\x00-\x1f\x7f]/.test(value) || !/^\/[^/\\]/.test(value)) {
+    return fallback;
+  }
+  try {
+    const parsed = new URL(value, "http://cellar-door.local");
+    if (parsed.origin !== "http://cellar-door.local") return fallback;
+  } catch {
+    return fallback;
+  }
+  return value;
 }

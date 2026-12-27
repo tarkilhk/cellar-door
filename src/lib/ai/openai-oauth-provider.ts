@@ -165,15 +165,22 @@ export class OpenAIOAuthProvider implements AIProvider {
   }
 
   /** Stream output_text deltas from an SSE Responses API stream, verifying response.completed. */
-  private async *streamResponses(
-    instructions: string,
-    input: ResponsesInputItem[],
-    timeoutMs = 90_000
+  private async *consumeResponsesSSE(
+    res: Response,
+    options?: {
+      incompletePrefix?: string;
+      onEvent?: (evt: {
+        type?: string;
+        delta?: string;
+        annotation?: { type?: string; url?: string };
+        item?: Record<string, unknown>;
+        response?: { output?: unknown[] };
+      }) => void;
+    }
   ): AsyncGenerator<string> {
-    const res = await this.openResponsesStream(instructions, input, timeoutMs);
     const reader = res.body!.getReader();
     const decoder = new TextDecoder();
-
+    const incompletePrefix = options?.incompletePrefix ?? "OpenAI response";
     let buffer = "";
     let completed = false;
 
@@ -192,8 +199,11 @@ export class OpenAIOAuthProvider implements AIProvider {
       let evt: {
         type?: string;
         delta?: string;
+        annotation?: { type?: string; url?: string };
+        item?: Record<string, unknown>;
         error?: { code?: string; message?: string };
         response?: {
+          output?: unknown[];
           error?: { code?: string; message?: string };
           incomplete_details?: { reason?: string };
         };
@@ -203,6 +213,8 @@ export class OpenAIOAuthProvider implements AIProvider {
       } catch {
         return null;
       }
+
+      options?.onEvent?.(evt);
 
       if (evt.type === "response.output_text.delta" && typeof evt.delta === "string") {
         return evt.delta;
@@ -218,7 +230,7 @@ export class OpenAIOAuthProvider implements AIProvider {
       }
       if (evt.type === "response.incomplete") {
         const reason = evt.response?.incomplete_details?.reason || "incomplete";
-        throw new Error(`OpenAI response ended incomplete (${reason})`);
+        throw new Error(`${incompletePrefix} ended incomplete (${reason})`);
       }
       if (evt.type === "error") {
         throw new Error(formatResponsesError(evt.error?.code, evt.error?.message));
@@ -250,6 +262,15 @@ export class OpenAIOAuthProvider implements AIProvider {
     if (!completed) {
       throw new Error("OpenAI Responses stream ended before response.completed");
     }
+  }
+
+  private async *streamResponses(
+    instructions: string,
+    input: ResponsesInputItem[],
+    timeoutMs = 90_000
+  ): AsyncGenerator<string> {
+    const res = await this.openResponsesStream(instructions, input, timeoutMs);
+    yield* this.consumeResponsesSSE(res);
   }
 
   private async collectText(
@@ -547,11 +568,6 @@ export class OpenAIOAuthProvider implements AIProvider {
       [{ type: "web_search" }]
     );
 
-    const reader = res.body!.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    let completed = false;
-    let textOut = "";
     const candidateUrls: string[] = [];
 
     const collectUrlsFromOutputItems = (items: unknown) => {
@@ -559,14 +575,12 @@ export class OpenAIOAuthProvider implements AIProvider {
       for (const item of items) {
         if (!item || typeof item !== "object") continue;
         const rec = item as Record<string, unknown>;
-        // web_search_call sources
         const action = rec.action as { sources?: Array<{ url?: string }> } | undefined;
         if (Array.isArray(action?.sources)) {
           for (const src of action.sources) {
             if (typeof src?.url === "string") candidateUrls.push(src.url);
           }
         }
-        // message content annotations (url_citation)
         const content = rec.content;
         if (Array.isArray(content)) {
           for (const part of content) {
@@ -582,74 +596,20 @@ export class OpenAIOAuthProvider implements AIProvider {
       }
     };
 
-    const processBlock = (block: string) => {
-      const dataLines: string[] = [];
-      for (const line of block.split("\n")) {
-        const trimmed = line.trim();
-        if (trimmed.startsWith("data:")) dataLines.push(trimmed.slice(5).trim());
-      }
-      if (dataLines.length === 0) return;
-      const dataStr = dataLines.join("\n");
-      if (!dataStr || dataStr === "[DONE]") return;
-
-      let evt: {
-        type?: string;
-        delta?: string;
-        annotation?: { type?: string; url?: string };
-        item?: Record<string, unknown>;
-        error?: { code?: string; message?: string };
-        response?: {
-          output?: unknown[];
-          error?: { code?: string; message?: string };
-          incomplete_details?: { reason?: string };
-        };
-      };
-      try {
-        evt = JSON.parse(dataStr);
-      } catch {
-        return;
-      }
-
-      if (evt.type === "response.output_text.delta" && typeof evt.delta === "string") {
-        textOut += evt.delta;
-      } else if (evt.type === "response.output_text.annotation.added" && typeof evt.annotation?.url === "string") {
-        candidateUrls.push(evt.annotation.url);
-      } else if (evt.type === "response.output_item.done" && evt.item) {
-        collectUrlsFromOutputItems([evt.item]);
-      } else if (evt.type === "response.completed") {
-        completed = true;
-        collectUrlsFromOutputItems(evt.response?.output);
-      } else if (evt.type === "response.failed") {
-        throw new Error(
-          formatResponsesError(evt.response?.error?.code, evt.response?.error?.message)
-        );
-      } else if (evt.type === "response.incomplete") {
-        const reason = evt.response?.incomplete_details?.reason || "incomplete";
-        throw new Error(`OpenAI web search response ended incomplete (${reason})`);
-      } else if (evt.type === "error") {
-        throw new Error(formatResponsesError(evt.error?.code, evt.error?.message));
-      }
-    };
-
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-        let sepIdx: number;
-        while ((sepIdx = buffer.indexOf("\n\n")) >= 0) {
-          const block = buffer.slice(0, sepIdx);
-          buffer = buffer.slice(sepIdx + 2);
-          processBlock(block);
+    let textOut = "";
+    for await (const delta of this.consumeResponsesSSE(res, {
+      incompletePrefix: "OpenAI web search response",
+      onEvent: (evt) => {
+        if (evt.type === "response.output_text.annotation.added" && typeof evt.annotation?.url === "string") {
+          candidateUrls.push(evt.annotation.url);
+        } else if (evt.type === "response.output_item.done" && evt.item) {
+          collectUrlsFromOutputItems([evt.item]);
+        } else if (evt.type === "response.completed") {
+          collectUrlsFromOutputItems(evt.response?.output);
         }
-      }
-      if (buffer.trim()) processBlock(buffer);
-    } finally {
-      reader.releaseLock();
-    }
-
-    if (!completed) {
-      throw new Error("OpenAI Responses stream ended before response.completed");
+      },
+    })) {
+      textOut += delta;
     }
 
     // Fallback: extract any HTTPS links printed directly in the assistant text

@@ -375,23 +375,29 @@ describe("reserveAiCredits", () => {
     );
   });
 
-  it("concurrent contention: monthly update count=0 + insufficient extra → CREDITS_EXHAUSTED (TOCTOU-safe)", async () => {
+  it("refundOnFailure deletes only its created audit log id and is idempotent on repeat calls", async () => {
     userFindUnique.mockImplementation(async (args: { select?: Record<string, boolean> }) => {
       if (args?.select?.tier) return { tier: "PRO" };
-      if (args?.select?.extraCredits) return { extraCredits: 0 };
-      return { tier: "PRO", extraCredits: 0 };
+      if (args?.select?.extraCredits) return { extraCredits: 100 };
+      return { tier: "PRO", extraCredits: 100 };
     });
-    // Two concurrent reservations. The losing one observes count=0.
     aiUsageUpdateMany.mockResolvedValueOnce({ count: 0 });
     aiUsageFindUnique.mockResolvedValueOnce({ creditsUsed: 300 });
-    userUpdateMany.mockResolvedValueOnce({ count: 0 });
+    userUpdateMany.mockResolvedValueOnce({ count: 1 });
+    aiUsageLogCreate.mockResolvedValueOnce({ id: "log_single_42" });
 
     const { reserveAiCredits } = await import("@/server/tier-check");
     const result = await reserveAiCredits("u1", "auto_fill", 1);
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.reason).toBe("CREDITS_EXHAUSTED");
-    }
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    userUpdate.mockClear();
+    aiUsageLogDeleteMany.mockClear();
+    await result.refundOnFailure();
+    await result.refundOnFailure();
+    expect(userUpdate).toHaveBeenCalledTimes(1);
+    expect(aiUsageLogDeleteMany).toHaveBeenCalledTimes(1);
+    expect(aiUsageLogDeleteMany).toHaveBeenCalledWith({ where: { id: "log_single_42" } });
   });
 
   it("non-credits-exhausted DB error propagates (not silently granted)", async () => {

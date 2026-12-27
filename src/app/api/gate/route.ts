@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { createHash, timingSafeEqual } from "node:crypto";
+import { computeSiteAccessToken } from "@/lib/site-gate";
 
 /** Constant-time compare (SHA-256 → fixed length, no early-exit length leak). */
 function constantTimeEqual(a: string, b: string): boolean {
@@ -69,8 +70,9 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Wrong password" }, { status: 401 });
   }
 
+  const token = await computeSiteAccessToken(sitePassword);
   const response = NextResponse.json({ ok: true });
-  response.cookies.set("site_access", "granted", {
+  response.cookies.set("site_access", token, {
     httpOnly: true,
     secure: true,
     sameSite: "lax",

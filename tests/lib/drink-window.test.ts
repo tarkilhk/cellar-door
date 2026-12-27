@@ -19,46 +19,25 @@ import type { Wine } from "@/types/wine";
  *   - getDrinkWindowStats: bucketed aggregation
  */
 
-function makeWine(partial: Partial<Wine>): Wine {
-  // Minimal Wine stub — only the fields the drink-window helpers touch
-  // are real, the rest are filler to satisfy the type.
-  return {
+import { makeWine as makeBaseWine } from "../helpers/fixtures";
+
+const makeWine = (partial: Partial<Wine>): Wine =>
+  makeBaseWine({
     id: "w-test",
     userId: "u-test",
     cabinetId: null,
-    barcode: "",
     name: "Test",
     winery: "",
     region: "",
     country: "",
     vintage: null,
-    type: "red",
-    sparkling: false,
     grapeVariety: "",
-    userRating: null,
-    imageUrl: "",
-    price: null,
-    retailPrice: null,
-    purchaseDate: "",
-    drinkBy: "",
-    notes: "",
-    description: "",
-    foodPairings: "",
-    alcohol: "",
     row: null,
     col: null,
-    depth: 0,
-    zone: "",
-    tastingNotes: null,
-    disposition: "",
-    drinkWindow: "",
-    aiRatings: null,
-    tags: [],
     addedAt: "",
     updatedAt: "",
     ...partial,
-  };
-}
+  });
 
 describe("parseDrinkWindow", () => {
   it("parses a hyphen range '2025-2030'", () => {

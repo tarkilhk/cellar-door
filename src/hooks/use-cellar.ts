@@ -10,9 +10,6 @@ import {
   saveCellarSettings,
   editWine,
   bulkDeleteWines,
-  createCabinet,
-  editCabinet,
-  removeCabinet,
   createWall,
   editWall,
   removeWall,
@@ -44,15 +41,12 @@ import type { Wine, Wall, Cabinet, WineType, StorageRow, RowConfig, BottleSize, 
 import {
   getEffectiveOrientation,
   getExpectedOrientation,
-  getRowCols,
-  getRowDepth,
   normalizeWallZones,
   orientationPhrase,
   type ShelfDescriptor,
 } from "@/lib/cellar/layout";
 import type { HighlightSlot } from "@/components/cellar/cabinet-grid-types";
 import type { SectionTemplate } from "@/components/cellar/storage-type-picker";
-import type { SectionChanges } from "@/components/cellar/section-settings-dialog";
 import type { WallChanges } from "@/components/cellar/wall-settings-dialog";
 
 // Where older versions kept the cellar name and the first-run setup flag, in
@@ -656,28 +650,6 @@ export function useCellar() {
       );
     },
     [selectedWine, userId, setWines]
-  );
-
-  const handleSectionChanges = useCallback(
-    async (changes: SectionChanges) => {
-      for (const id of changes.deleted) {
-        await removeCabinet(id, userId);
-      }
-      for (const update of changes.updated) {
-        const { id, ...data } = update;
-        await editCabinet(id, data, userId);
-      }
-      for (const create of changes.created) {
-        await createCabinet(create, userId);
-      }
-      const [wineData, cabinetData] = await Promise.all([
-        fetchWines(userId),
-        fetchCabinets(userId),
-      ]);
-      setWines(wineData);
-      setCabinets(cabinetData);
-    },
-    [userId, setWines, setCabinets]
   );
 
   const handleWallChanges = useCallback(
@@ -1437,7 +1409,6 @@ export function useCellar() {
       handleConsumeWine,
       handleAddBottle,
       handleDuplicateWine,
-      handleSectionChanges,
       handleWallChanges,
       handleWineMove,
       handleUnfileWine,

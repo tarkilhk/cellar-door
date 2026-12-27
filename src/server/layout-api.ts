@@ -189,7 +189,7 @@ export type LayoutOpResult<T> =
 
 // ── Prisma → Domain mappers ─────────────────────────────────
 
-function toDomainWall(w: {
+export function toDomainWall(w: {
   id: string;
   userId: string;
   name: string;
@@ -211,7 +211,7 @@ function toDomainWall(w: {
   };
 }
 
-function toDomainCabinet(c: {
+export function toDomainCabinet(c: {
   id: string;
   userId: string;
   wallId: string;
@@ -592,30 +592,40 @@ function validateStorageRows(
   return { ok: true, value: clean.sort((a, b) => a.row - b.row) };
 }
 
+async function replayLayoutIdempotency(
+  userId: string,
+  idem: IdempotencySpec | undefined
+): Promise<LayoutOpResult<unknown> | null> {
+  if (!idem) return null;
+  const replay = await checkIdempotencyReplay(
+    userId,
+    idem.key,
+    idem.method,
+    idem.path,
+    idem.requestHash
+  );
+  if (replay.status === "hit") {
+    return { ok: true, status: replay.statusCode, data: replay.body };
+  }
+  if (replay.status === "mismatch") {
+    return {
+      ok: false,
+      status: 409,
+      code: "IDEMPOTENCY_CONFLICT",
+      error: "Idempotency key was already used with a different request payload.",
+    };
+  }
+  return null;
+}
+
 export async function createWallLayout(
   userId: string,
   input: WallCreatePayload,
   options: { dryRun?: boolean; idempotency?: IdempotencySpec } = {}
 ): Promise<LayoutOpResult<unknown>> {
-  if (!options.dryRun && options.idempotency) {
-    const replay = await checkIdempotencyReplay(
-      userId,
-      options.idempotency.key,
-      options.idempotency.method,
-      options.idempotency.path,
-      options.idempotency.requestHash
-    );
-    if (replay.status === "hit") {
-      return { ok: true, status: replay.statusCode, data: replay.body };
-    }
-    if (replay.status === "mismatch") {
-      return {
-        ok: false,
-        status: 409,
-        code: "IDEMPOTENCY_CONFLICT",
-        error: "Idempotency key was already used with a different request payload.",
-      };
-    }
+  if (!options.dryRun) {
+    const replayed = await replayLayoutIdempotency(userId, options.idempotency);
+    if (replayed) return replayed;
   }
 
   const name = typeof input.name === "string" ? input.name.trim() : "";
@@ -639,8 +649,21 @@ export async function createWallLayout(
     rowSizes: RowSize[];
     rowConfigs: RowConfig[];
   }> = [];
+  if (input.sortOrder !== undefined && (!Number.isInteger(input.sortOrder))) {
+    return { ok: false, status: 400, error: "Wall sortOrder must be an integer." };
+  }
+
   for (let i = 0; i < rawSections.length; i++) {
     const s = rawSections[i];
+    if (!s || typeof s !== "object" || Array.isArray(s)) {
+      return { ok: false, status: 400, error: `sections[${i}] must be an object.` };
+    }
+    if (s.name !== undefined && typeof s.name !== "string") {
+      return { ok: false, status: 400, error: `sections[${i}].name must be a string.` };
+    }
+    if (s.sortOrder !== undefined && !Number.isInteger(s.sortOrder)) {
+      return { ok: false, status: 400, error: `sections[${i}].sortOrder must be an integer.` };
+    }
     const rows = s.rows ?? 8;
     const cols = s.cols ?? 8;
     const depth = s.depth ?? 1;
@@ -752,24 +775,8 @@ export async function createWallLayout(
     };
   } catch (err) {
     if (options.idempotency && isUniqueConstraintError(err)) {
-      const replay = await checkIdempotencyReplay(
-        userId,
-        options.idempotency.key,
-        options.idempotency.method,
-        options.idempotency.path,
-        options.idempotency.requestHash
-      );
-      if (replay.status === "hit") {
-        return { ok: true, status: replay.statusCode, data: replay.body };
-      }
-      if (replay.status === "mismatch") {
-        return {
-          ok: false,
-          status: 409,
-          code: "IDEMPOTENCY_CONFLICT",
-          error: "Idempotency key was already used with a different request payload.",
-        };
-      }
+      const replayed = await replayLayoutIdempotency(userId, options.idempotency);
+      if (replayed) return replayed;
     }
     throw err;
   }
@@ -841,6 +848,13 @@ export async function updateWallLayout(
       ...input.sectionOrder,
       ...wallCabinets.map((c) => c.id).filter((id) => !uniqueOrder.has(id)),
     ];
+  }
+
+  if (input.name !== undefined && typeof input.name !== "string") {
+    return { ok: false, status: 400, error: "Wall name must be a string." };
+  }
+  if (input.sortOrder !== undefined && !Number.isInteger(input.sortOrder)) {
+    return { ok: false, status: 400, error: "Wall sortOrder must be an integer." };
   }
 
   const nextName = input.name !== undefined ? input.name.trim() : existing.name;
@@ -1155,25 +1169,9 @@ export async function createSectionLayout(
   input: SectionCreatePayload,
   options: { dryRun?: boolean; idempotency?: IdempotencySpec } = {}
 ): Promise<LayoutOpResult<unknown>> {
-  if (!options.dryRun && options.idempotency) {
-    const replay = await checkIdempotencyReplay(
-      userId,
-      options.idempotency.key,
-      options.idempotency.method,
-      options.idempotency.path,
-      options.idempotency.requestHash
-    );
-    if (replay.status === "hit") {
-      return { ok: true, status: replay.statusCode, data: replay.body };
-    }
-    if (replay.status === "mismatch") {
-      return {
-        ok: false,
-        status: 409,
-        code: "IDEMPOTENCY_CONFLICT",
-        error: "Idempotency key was already used with a different request payload.",
-      };
-    }
+  if (!options.dryRun) {
+    const replayed = await replayLayoutIdempotency(userId, options.idempotency);
+    if (replayed) return replayed;
   }
 
   const wall = await prisma.wall.findFirst({ where: { id: wallId, userId } });
@@ -1267,24 +1265,8 @@ export async function createSectionLayout(
     return { ok: true, status: 201, data: responseData };
   } catch (err) {
     if (options.idempotency && isUniqueConstraintError(err)) {
-      const replay = await checkIdempotencyReplay(
-        userId,
-        options.idempotency.key,
-        options.idempotency.method,
-        options.idempotency.path,
-        options.idempotency.requestHash
-      );
-      if (replay.status === "hit") {
-        return { ok: true, status: replay.statusCode, data: replay.body };
-      }
-      if (replay.status === "mismatch") {
-        return {
-          ok: false,
-          status: 409,
-          code: "IDEMPOTENCY_CONFLICT",
-          error: "Idempotency key was already used with a different request payload.",
-        };
-      }
+      const replayed = await replayLayoutIdempotency(userId, options.idempotency);
+      if (replayed) return replayed;
     }
     throw err;
   }
@@ -1356,6 +1338,13 @@ export async function updateSectionLayout(
   const nextDepth = input.depth ?? existing.depth;
   const dimErr = validateDimensions(nextRows, nextCols, nextDepth);
   if (dimErr) return { ok: false, status: 400, error: dimErr };
+
+  if (input.name !== undefined && typeof input.name !== "string") {
+    return { ok: false, status: 400, error: "Section name must be a string." };
+  }
+  if (input.sortOrder !== undefined && !Number.isInteger(input.sortOrder)) {
+    return { ok: false, status: 400, error: "Section sortOrder must be an integer." };
+  }
 
   const nextName = input.name !== undefined ? input.name.trim() : existing.name;
   if (!nextName) return { ok: false, status: 400, error: "Section name cannot be empty." };

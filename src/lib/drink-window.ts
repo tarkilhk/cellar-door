@@ -45,7 +45,27 @@ export const DRINK_CATEGORY_COLORS: Record<DrinkCategory, string> = {
   hold: "#3b82f6", // blue
 };
 
-// ─── Parsing ──────────────────────────────────────────────────
+const RANGE_RE = /^(\d{4})\s*[-–]\s*(\d{4})$/;
+const SINGLE_YEAR_RE = /^(\d{4})$/;
+
+const DISPOSITION_TO_READINESS: Record<"D" | "H" | "P", DrinkCategory> = {
+  D: "drink-now",
+  H: "hold",
+  P: "past-peak",
+};
+
+function classifyWindowYears(start: number, end: number, year: number): DrinkCategory {
+  if (year > end) return "past-peak";
+  if (year >= start) return "drink-now";
+  if (start - year <= 2) return "approaching";
+  return "hold";
+}
+
+function readinessToDisposition(readiness: DrinkCategory): "D" | "H" | "P" {
+  if (readiness === "past-peak") return "P";
+  if (readiness === "drink-now") return "D";
+  return "H";
+}
 
 /**
  * Parse the `drinkWindow` field into start/end years.
@@ -55,21 +75,17 @@ export const DRINK_CATEGORY_COLORS: Record<DrinkCategory, string> = {
 export function parseDrinkWindow(
   drinkWindow: string | null | undefined
 ): { start: number | null; end: number | null } {
-  if (!drinkWindow || !drinkWindow.trim()) return { start: null, end: null };
+  const trimmed = drinkWindow?.trim();
+  if (!trimmed) return { start: null, end: null };
 
-  const trimmed = drinkWindow.trim();
-
-  // "2025-2030" or "2025–2030" (en-dash)
-  const rangeMatch = trimmed.match(/^(\d{4})\s*[-–]\s*(\d{4})$/);
+  const rangeMatch = trimmed.match(RANGE_RE);
   if (rangeMatch) {
     const start = Number(rangeMatch[1]);
     const end = Number(rangeMatch[2]);
-    if (start > end) return { start: null, end: null };
-    return { start, end };
+    return start > end ? { start: null, end: null } : { start, end };
   }
 
-  // Single year "2025"
-  const singleMatch = trimmed.match(/^(\d{4})$/);
+  const singleMatch = trimmed.match(SINGLE_YEAR_RE);
   if (singleMatch) {
     const year = Number(singleMatch[1]);
     return { start: year, end: year };
@@ -86,15 +102,12 @@ export function parseDrinkWindow(
 export function validateDrinkWindowInput(
   raw: string | null | undefined
 ): DrinkWindowValidationResult {
-  if (raw === null || raw === undefined) {
-    return { ok: true, normalized: "", startYear: null, endYear: null };
-  }
-  const trimmed = raw.trim();
+  const trimmed = raw?.trim() ?? "";
   if (!trimmed) {
     return { ok: true, normalized: "", startYear: null, endYear: null };
   }
 
-  const rangeMatch = trimmed.match(/^(\d{4})\s*[-–]\s*(\d{4})$/);
+  const rangeMatch = trimmed.match(RANGE_RE);
   if (rangeMatch) {
     const start = Number(rangeMatch[1]);
     const end = Number(rangeMatch[2]);
@@ -113,7 +126,7 @@ export function validateDrinkWindowInput(
     return { ok: true, normalized: `${start}-${end}`, startYear: start, endYear: end };
   }
 
-  const singleMatch = trimmed.match(/^(\d{4})$/);
+  const singleMatch = trimmed.match(SINGLE_YEAR_RE);
   if (singleMatch) {
     const year = Number(singleMatch[1]);
     if (year < MIN_WINDOW_YEAR || year > MAX_WINDOW_YEAR) {
@@ -147,21 +160,7 @@ export function assessDrinkWindow(
   const { start, end } = parseDrinkWindow(recordedWindow);
 
   if (start !== null && end !== null) {
-    let readiness: DrinkCategory;
-    let effectiveDisposition: "D" | "H" | "P";
-    if (assessmentYear > end) {
-      readiness = "past-peak";
-      effectiveDisposition = "P";
-    } else if (assessmentYear >= start) {
-      readiness = "drink-now";
-      effectiveDisposition = "D";
-    } else if (start - assessmentYear <= 2) {
-      readiness = "approaching";
-      effectiveDisposition = "H";
-    } else {
-      readiness = "hold";
-      effectiveDisposition = "H";
-    }
+    const readiness = classifyWindowYears(start, end, assessmentYear);
     return {
       recordedWindow,
       windowStatus: "valid",
@@ -170,46 +169,22 @@ export function assessDrinkWindow(
       assessmentYear,
       readiness,
       readinessSource: "window",
-      effectiveDisposition,
+      effectiveDisposition: readinessToDisposition(readiness),
     };
   }
 
   const windowStatus: DrinkWindowStatus = recordedWindow ? "invalid" : "missing";
   const d = (wine.disposition ?? "").trim().toUpperCase();
-  if (d === "D") {
+  if (d === "D" || d === "H" || d === "P") {
     return {
       recordedWindow,
       windowStatus,
       startYear: null,
       endYear: null,
       assessmentYear,
-      readiness: "drink-now",
+      readiness: DISPOSITION_TO_READINESS[d],
       readinessSource: "disposition_fallback",
-      effectiveDisposition: "D",
-    };
-  }
-  if (d === "H") {
-    return {
-      recordedWindow,
-      windowStatus,
-      startYear: null,
-      endYear: null,
-      assessmentYear,
-      readiness: "hold",
-      readinessSource: "disposition_fallback",
-      effectiveDisposition: "H",
-    };
-  }
-  if (d === "P") {
-    return {
-      recordedWindow,
-      windowStatus,
-      startYear: null,
-      endYear: null,
-      assessmentYear,
-      readiness: "past-peak",
-      readinessSource: "disposition_fallback",
-      effectiveDisposition: "P",
+      effectiveDisposition: d,
     };
   }
 
@@ -224,8 +199,6 @@ export function assessDrinkWindow(
     effectiveDisposition: "",
   };
 }
-
-// ─── Categorization ───────────────────────────────────────────
 
 /**
  * Categorize a wine by its drinking readiness.
@@ -242,11 +215,7 @@ export function categorizeDrinkWindow(
 ): DrinkCategory {
   const { start, end } = parseDrinkWindow(wine.drinkWindow);
   if (start === null || end === null) return "hold";
-
-  if (currentYear > end) return "past-peak";
-  if (currentYear >= start && currentYear <= end) return "drink-now";
-  if (start - currentYear <= 2) return "approaching";
-  return "hold";
+  return classifyWindowYears(start, end, currentYear);
 }
 
 /**
@@ -265,16 +234,11 @@ export function getEffectiveDisposition(
 ): "D" | "H" | "P" | "" {
   const { start, end } = parseDrinkWindow(wine.drinkWindow);
   if (start !== null && end !== null) {
-    if (currentYear > end) return "P";
-    if (currentYear >= start) return "D";
-    return "H";
+    return readinessToDisposition(classifyWindowYears(start, end, currentYear));
   }
   const d = wine.disposition;
-  if (d === "D" || d === "H" || d === "P") return d;
-  return "";
+  return d === "D" || d === "H" || d === "P" ? d : "";
 }
-
-// ─── Aggregations ─────────────────────────────────────────────
 
 /** Group wines by drink-window category. */
 export function getDrinkWindowStats(
@@ -288,8 +252,7 @@ export function getDrinkWindowStats(
     hold: [],
   };
   for (const wine of wines) {
-    const cat = categorizeDrinkWindow(wine, currentYear);
-    result[cat].push(wine);
+    result[categorizeDrinkWindow(wine, currentYear)].push(wine);
   }
   return result;
 }
@@ -298,7 +261,6 @@ export function getDrinkWindowStats(
 export function getDrinkWindowTimeline(
   wines: Wine[]
 ): { year: number; drinkNow: number; approaching: number; hold: number; pastPeak: number }[] {
-  // Count wines by the END year of their window (when they should be drunk by)
   const yearMap = new Map<
     number,
     { drinkNow: number; approaching: number; hold: number; pastPeak: number }
@@ -310,16 +272,16 @@ export function getDrinkWindowTimeline(
     const { start, end } = parseDrinkWindow(wine.drinkWindow);
     if (start === null || end === null) continue;
 
-    // Use the start year for timeline display
-    const year = start;
-    if (!yearMap.has(year)) {
-      yearMap.set(year, { drinkNow: 0, approaching: 0, hold: 0, pastPeak: 0 });
+    let entry = yearMap.get(start);
+    if (!entry) {
+      entry = { drinkNow: 0, approaching: 0, hold: 0, pastPeak: 0 };
+      yearMap.set(start, entry);
     }
-    const entry = yearMap.get(year)!;
 
-    if (currentYear > end) entry.pastPeak++;
-    else if (currentYear >= start && currentYear <= end) entry.drinkNow++;
-    else if (start - currentYear <= 2) entry.approaching++;
+    const cat = classifyWindowYears(start, end, currentYear);
+    if (cat === "past-peak") entry.pastPeak++;
+    else if (cat === "drink-now") entry.drinkNow++;
+    else if (cat === "approaching") entry.approaching++;
     else entry.hold++;
   }
 

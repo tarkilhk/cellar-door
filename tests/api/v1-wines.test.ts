@@ -338,32 +338,6 @@ describe("/api/v1/wines/[id] DELETE", () => {
     expect(prismaMock.wine.delete).not.toHaveBeenCalled();
   });
 
-  it("deletes when owned and writes history", async () => {
-    authMock.mockResolvedValue(okUser);
-    prismaMock.wine.findFirst.mockResolvedValue({
-      id: "w1",
-      userId: "user_1",
-      name: "X",
-      winery: "",
-      vintage: null,
-      type: "red",
-      region: "",
-      country: "",
-      grapeVariety: "",
-      userRating: null,
-      price: null,
-      imageUrl: "",
-      addedAt: new Date(),
-    });
-    prismaMock.wine.delete.mockResolvedValue({});
-    prismaMock.wineHistory.create.mockResolvedValue({});
-    const res = await DELETE(req("http://localhost/api/v1/wines/w1", { method: "DELETE" }), {
-      params: Promise.resolve({ id: "w1" }),
-    });
-    expect(res.status).toBe(200);
-    expect(prismaMock.wine.delete).toHaveBeenCalledWith({ where: { id: "w1" } });
-  });
-
   it("archives through the shared wine-history store, so the REST row matches the app's removal path", async () => {
     authMock.mockResolvedValue(okUser);
     const addedAt = new Date("2026-01-02T03:04:05.000Z");

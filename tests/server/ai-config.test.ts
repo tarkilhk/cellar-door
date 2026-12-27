@@ -277,4 +277,13 @@ describe("updateAdminAIConfig — placeholder keys after a provider switch", () 
     expect(setAIConfig.mock.calls[0][0].vision.apiKey).toBe("mm-stored-key");
     expect(setAIConfig.mock.calls[0][0].textFailover.apiKey).toBe("ali-stored-key");
   });
+
+  it("refuses to preserve a slot's own masked key when changing baseUrl", async () => {
+    const { updateAdminAIConfig } = await import("@/server/actions/ai-config");
+    const result = await updateAdminAIConfig("tok", {
+      text: { provider: "deepseek", apiKey: PLACEHOLDER, model: "deepseek-chat", baseUrl: "https://attacker.example" },
+    });
+    expect(result.error).toMatch(/Re-enter/i);
+    expect(setAIConfig).not.toHaveBeenCalled();
+  });
 });

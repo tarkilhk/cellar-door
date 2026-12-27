@@ -6,6 +6,7 @@ import { Thermometer, Droplets, Loader2 } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
 import { useTier } from "@/hooks/use-tier";
 import { useHaSensors } from "@/hooks/use-ha-sensors";
+import { isSingleUserMode } from "@/lib/single-user";
 import type { Wall } from "@/types/wine";
 import type { HistoryResponse } from "@/types/ha";
 import {
@@ -58,6 +59,9 @@ export function CellarClimateCard({ walls }: { walls: Wall[] }) {
   );
 
   const [selectedWallId, setSelectedWallId] = useState<string>("");
+  const effectiveWallId = sensorWalls.some((w) => w.id === selectedWallId)
+    ? selectedWallId
+    : (sensorWalls[0]?.id ?? "");
   const [period, setPeriod] = useState<Period>("7d");
   const [data, setData] = useState<HistoryResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -68,18 +72,12 @@ export function CellarClimateCard({ walls }: { walls: Wall[] }) {
   // so users see *something* on the stats screen rather than two empty
   // "No data" boxes when their sensors are clearly working elsewhere.
   const liveSensors = useHaSensors(
-    selectedWallId || null,
-    can("haSensors") && !!selectedWallId
+    effectiveWallId || null,
+    can("haSensors") && !!effectiveWallId
   );
 
   useEffect(() => {
-    if (sensorWalls.length > 0 && !selectedWallId) {
-      setSelectedWallId(sensorWalls[0].id);
-    }
-  }, [sensorWalls, selectedWallId]);
-
-  useEffect(() => {
-    if (!selectedWallId) return;
+    if (!effectiveWallId) return;
 
     const controller = new AbortController();
     setLoading(true);
@@ -87,12 +85,13 @@ export function CellarClimateCard({ walls }: { walls: Wall[] }) {
     setHistoryError(null);
     (async () => {
       try {
-        const token = await getIdToken();
-        if (!token || controller.signal.aborted) return;
+        const singleUser = isSingleUserMode();
+        const token = singleUser ? null : await getIdToken();
+        if ((!singleUser && !token) || controller.signal.aborted) return;
         const res = await fetch(
-          `/api/ha-sensor/history?wallId=${encodeURIComponent(selectedWallId)}&period=${period}`,
+          `/api/ha-sensor/history?wallId=${encodeURIComponent(effectiveWallId)}&period=${period}`,
           {
-            headers: { Authorization: `Bearer ${token}` },
+            headers: token ? { Authorization: `Bearer ${token}` } : undefined,
             signal: controller.signal,
           },
         );
@@ -115,7 +114,7 @@ export function CellarClimateCard({ walls }: { walls: Wall[] }) {
     })();
 
     return () => controller.abort();
-  }, [selectedWallId, period, getIdToken]);
+  }, [effectiveWallId, period, getIdToken]);
 
   if (!can("haSensors") || sensorWalls.length === 0) return null;
 
@@ -148,7 +147,7 @@ export function CellarClimateCard({ walls }: { walls: Wall[] }) {
   const humidMin = humidData.length > 0 ? Math.min(...humidData.map((d) => d.value)) : null;
   const humidMax = humidData.length > 0 ? Math.max(...humidData.map((d) => d.value)) : null;
 
-  const selectedWall = sensorWalls.find((w) => w.id === selectedWallId);
+  const selectedWall = sensorWalls.find((w) => w.id === effectiveWallId);
 
   return (
     <div className="space-y-4">
@@ -169,7 +168,7 @@ export function CellarClimateCard({ walls }: { walls: Wall[] }) {
         <div className="flex items-center gap-3">
           {sensorWalls.length > 1 && (
             <select
-              value={selectedWallId}
+              value={effectiveWallId}
               onChange={(e) => setSelectedWallId(e.target.value)}
               className="text-xs rounded-md border border-border bg-background px-2 py-1 text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
             >

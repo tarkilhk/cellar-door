@@ -153,76 +153,76 @@ export async function updateCabinet(
       );
     }
 
-    // If dimensions are shrinking, unassign wines that fall outside the new bounds
-    const newRows = data.rows ?? existing.rows;
-    const newCols = data.cols ?? existing.cols;
-    const newDepth = data.depth ?? existing.depth;
-    const existingRowConfigs = normalizeRowConfigs(
-      existing.rowConfigs as unknown as RowConfig[] | undefined,
-      existing.rows
-    );
-    const nextRowConfigs =
-      data.rowConfigs !== undefined
-        ? normalizeRowConfigs(data.rowConfigs, newRows)
-        : normalizeRowConfigs(existingRowConfigs, newRows);
-    const nextRowSizes =
-      data.rowSizes !== undefined
-        ? normalizeRowSizes(data.rowSizes, newRows)
-        : data.rows !== undefined && newRows < existing.rows
-          ? normalizeRowSizes(
-              existing.rowSizes as unknown as RowSize[] | undefined,
-              newRows
-            )
-          : undefined;
-
-    const existingStorageRows = Array.isArray(existing.storageRows)
-      ? (existing.storageRows as unknown as StorageRow[])
-      : [];
-    const nextStorageRows =
-      data.storageRows !== undefined ? data.storageRows : existingStorageRows;
-    const nextBulkRowSet = new Set(nextStorageRows.map((sr) => sr.row));
-
     const cabinet = await prisma.$transaction(async (tx) => {
+      // Lock cabinet row FIRST so revision check and shrink/bounds calculations
+      // use the live locked row rather than a stale pre-lock snapshot.
+      await lockCabinetForUpdate(tx, cabinetId);
+      const liveExisting =
+        typeof tx.cabinet.findFirst === "function"
+          ? await tx.cabinet.findFirst({ where: { id: cabinetId, userId: uid } })
+          : existing;
+      if (!liveExisting) {
+        throw new Error("Cabinet not found or unauthorized");
+      }
+      const liveRev = (liveExisting as PrismaCabinet & { revision?: number }).revision;
+      if (
+        data.expectedRevision !== undefined &&
+        liveRev !== undefined &&
+        liveRev !== data.expectedRevision
+      ) {
+        throw new Error(
+          "This section was modified on another device or session. Reload Edit Layout and try again."
+        );
+      }
+
+      const newRows = data.rows ?? liveExisting.rows;
+      const newCols = data.cols ?? liveExisting.cols;
+      const newDepth = data.depth ?? liveExisting.depth;
+      const existingRowConfigs = normalizeRowConfigs(
+        liveExisting.rowConfigs as unknown as RowConfig[] | undefined,
+        liveExisting.rows
+      );
+      const nextRowConfigs =
+        data.rowConfigs !== undefined
+          ? normalizeRowConfigs(data.rowConfigs, newRows)
+          : normalizeRowConfigs(existingRowConfigs, newRows);
+      const nextRowSizes =
+        data.rowSizes !== undefined
+          ? normalizeRowSizes(data.rowSizes, newRows)
+          : data.rows !== undefined && newRows < liveExisting.rows
+            ? normalizeRowSizes(
+                liveExisting.rowSizes as unknown as RowSize[] | undefined,
+                newRows
+              )
+            : undefined;
+      const existingStorageRows = Array.isArray(liveExisting.storageRows)
+        ? (liveExisting.storageRows as unknown as StorageRow[])
+        : [];
+      const nextStorageRows =
+        data.storageRows !== undefined ? data.storageRows : existingStorageRows;
+      const nextBulkRowSet = new Set(nextStorageRows.map((sr) => sr.row));
+
       const orConditions: Array<Record<string, unknown>> = [];
-      if (newRows < existing.rows) {
+      if (newRows < liveExisting.rows) {
         orConditions.push({ row: { gte: newRows } });
       }
-      // Check per-row width/depth bounds for each non-bulk row so rows with
-      // custom wider/deeper rowConfigs (and bulk rows) never lose valid bottles
-      // when cabinet-level defaults shrink.
       const anyRowColsOrDepthChanged =
-        newCols < existing.cols ||
-        newDepth < existing.depth ||
+        newCols < liveExisting.cols ||
+        newDepth < liveExisting.depth ||
         data.rowConfigs !== undefined;
       if (anyRowColsOrDepthChanged) {
         for (let r = 0; r < newRows; r++) {
           if (nextBulkRowSet.has(r)) continue;
-          const prevC = getRowCols({ cols: existing.cols, rowConfigs: existingRowConfigs }, r);
+          const prevC = getRowCols({ cols: liveExisting.cols, rowConfigs: existingRowConfigs }, r);
           const nextC = getRowCols({ cols: newCols, rowConfigs: nextRowConfigs }, r);
           if (nextC < prevC) {
             orConditions.push({ row: r, col: { gte: nextC } });
           }
-          const prevD = getRowDepth({ depth: existing.depth, rowConfigs: existingRowConfigs }, r);
+          const prevD = getRowDepth({ depth: liveExisting.depth, rowConfigs: existingRowConfigs }, r);
           const nextD = getRowDepth({ depth: newDepth, rowConfigs: nextRowConfigs }, r);
           if (nextD < prevD) {
             orConditions.push({ row: r, depth: { gte: nextD } });
           }
-        }
-      }
-      // Lock cabinet row and re-check revision atomically inside the transaction
-      await lockCabinetForUpdate(tx, cabinetId);
-      if (
-        data.expectedRevision !== undefined &&
-        typeof tx.cabinet.findFirst === "function"
-      ) {
-        const live = await tx.cabinet.findFirst({
-          where: { id: cabinetId, userId: uid },
-          select: { revision: true },
-        });
-        if (live && live.revision !== data.expectedRevision) {
-          throw new Error(
-            "This section was modified on another device or session. Reload Edit Layout and try again."
-          );
         }
       }
 
@@ -263,6 +263,7 @@ export async function updateCabinet(
         await tx.wine.updateMany({
           where: {
             cabinetId,
+            userId: uid,
             OR: orConditions,
           },
           data: { cabinetId: null, row: null, col: null, depth: 0 },
@@ -279,7 +280,7 @@ export async function updateCabinet(
           ...(data.depth !== undefined && { depth: data.depth }),
           ...(data.storageRows !== undefined && { storageRows: data.storageRows as unknown as Prisma.InputJsonValue }),
           ...(nextRowSizes !== undefined && { rowSizes: nextRowSizes as unknown as Prisma.InputJsonValue }),
-          ...((data.rowConfigs !== undefined || (data.rows !== undefined && newRows < existing.rows)) && {
+          ...((data.rowConfigs !== undefined || (data.rows !== undefined && newRows < liveExisting.rows)) && {
             rowConfigs: nextRowConfigs as unknown as Prisma.InputJsonValue,
           }),
           ...(data.sortOrder !== undefined && { sortOrder: data.sortOrder }),
@@ -555,7 +556,7 @@ export async function saveWallLayoutEdits(
           }
         }
         await tx.wine.updateMany({
-          where: { cabinetId: cabId, OR: orConditions },
+          where: { cabinetId: cabId, userId: uid, OR: orConditions },
           data: { cabinetId: null, row: null, col: null, depth: 0 },
         });
       }

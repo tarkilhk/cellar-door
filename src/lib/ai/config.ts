@@ -8,7 +8,7 @@
  */
 
 import { prisma } from "@/lib/db";
-import { encrypt, decrypt } from "@/lib/encryption";
+import { encrypt, decrypt, looksEncrypted } from "@/lib/encryption";
 
 // Warn at most once per process when a provider key is persisted unencrypted
 // because ENCRYPTION_KEY is missing/invalid. Without this, the plaintext
@@ -35,20 +35,27 @@ export interface AIConfigData {
 
 const EMPTY_SLOT: ProviderSlot = { provider: "", apiKey: "", model: "", baseUrl: "" };
 
-const DEFAULT_CONFIG: AIConfigData = {
-  text: { ...EMPTY_SLOT },
-  textFailover: { ...EMPTY_SLOT },
-  vision: { ...EMPTY_SLOT },
-  visionFailover: { ...EMPTY_SLOT },
-  enabled: true,
-};
+function createDefaultConfig(): AIConfigData {
+  return {
+    text: { ...EMPTY_SLOT },
+    textFailover: { ...EMPTY_SLOT },
+    vision: { ...EMPTY_SLOT },
+    visionFailover: { ...EMPTY_SLOT },
+    enabled: true,
+  };
+}
 
 function tryDecrypt(val: string | null): string {
   if (!val) return "";
   try {
     return decrypt(val);
   } catch {
-    // If it fails to decrypt, it may be an unencrypted legacy value or ENCRYPTION_KEY changed
+    if (looksEncrypted(val)) {
+      throw new Error(
+        "Failed to decrypt stored AI provider key — verify ENCRYPTION_KEY matches the key used to encrypt it."
+      );
+    }
+    // Unencrypted legacy/development value
     return val;
   }
 }
@@ -107,11 +114,20 @@ export async function getAIConfig(): Promise<AIConfigData> {
     const row = await prisma.aIConfig.findUnique({
       where: { id: "default" },
     });
-    if (!row) return DEFAULT_CONFIG;
+    if (!row) return createDefaultConfig();
     return rowToConfig(row);
   } catch {
-    return DEFAULT_CONFIG;
+    return createDefaultConfig();
   }
+}
+
+/** Read existing config strictly for writes so transient DB or key errors never wipe stored keys. */
+async function getAIConfigStrict(): Promise<AIConfigData> {
+  const row = await prisma.aIConfig.findUnique({
+    where: { id: "default" },
+  });
+  if (!row) return createDefaultConfig();
+  return rowToConfig(row);
 }
 
 /** Build the upsert data from an AIConfigData */
@@ -172,7 +188,7 @@ function configToRow(data: AIConfigData, updatedBy?: string) {
 export async function setAIConfig(
   data: Partial<AIConfigData> & { updatedBy?: string }
 ): Promise<AIConfigData> {
-  const existing = await getAIConfig();
+  const existing = await getAIConfigStrict();
 
   const merged: AIConfigData = {
     text: { ...existing.text, ...data.text },

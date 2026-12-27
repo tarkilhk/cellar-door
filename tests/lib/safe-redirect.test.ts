@@ -24,6 +24,12 @@ describe("safeNextPath", () => {
     expect(safeNextPath("/\\/\\evil.com")).toBe("/");
   });
 
+  it("rejects ASCII control characters that URL parsers strip before normalization", () => {
+    expect(safeNextPath("/\t/evil.com")).toBe("/");
+    expect(safeNextPath("/\n/evil.com")).toBe("/");
+    expect(safeNextPath("/\r/evil.com")).toBe("/");
+  });
+
   it("falls back on missing, bare, or relative values", () => {
     expect(safeNextPath(null)).toBe("/");
     expect(safeNextPath(undefined)).toBe("/");

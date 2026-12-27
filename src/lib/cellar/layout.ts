@@ -760,21 +760,28 @@ export function findDisplacedBottlesForCabinetEdit(
     nextBulkMap.set(sr.row, sr);
   }
 
+  const pushDisplaced = (
+    w: (typeof cabinetWines)[number],
+    reason: string
+  ) => {
+    displaced.push({
+      wineId: w.id,
+      name: w.name,
+      vintage: w.vintage,
+      cabinetId: existing.id,
+      row: w.row!,
+      col: w.col,
+      depth: w.depth,
+      reason,
+    });
+  };
+
   // Track bulk row counts
   const bulkCounts = new Map<number, number>();
   for (const w of cabinetWines) {
     if (w.row == null) continue;
     if (w.row >= next.rows) {
-      displaced.push({
-        wineId: w.id,
-        name: w.name,
-        vintage: w.vintage,
-        cabinetId: existing.id,
-        row: w.row,
-        col: w.col,
-        depth: w.depth,
-        reason: `Row ${w.row + 1} would be removed (new row count is ${next.rows})`,
-      });
+      pushDisplaced(w, `Row ${w.row + 1} would be removed (new row count is ${next.rows})`);
       continue;
     }
 
@@ -782,30 +789,12 @@ export function findDisplacedBottlesForCabinetEdit(
     const wasBulk = existingBulkRows.has(w.row);
 
     if (nextBulk && !wasBulk) {
-      displaced.push({
-        wineId: w.id,
-        name: w.name,
-        vintage: w.vintage,
-        cabinetId: existing.id,
-        row: w.row,
-        col: w.col,
-        depth: w.depth,
-        reason: `Row ${w.row + 1} is occupied and cannot be converted to bulk storage`,
-      });
+      pushDisplaced(w, `Row ${w.row + 1} is occupied and cannot be converted to bulk storage`);
       continue;
     }
 
     if (!nextBulk && wasBulk) {
-      displaced.push({
-        wineId: w.id,
-        name: w.name,
-        vintage: w.vintage,
-        cabinetId: existing.id,
-        row: w.row,
-        col: w.col,
-        depth: w.depth,
-        reason: `Bulk row ${w.row + 1} is occupied and cannot be converted to slots`,
-      });
+      pushDisplaced(w, `Bulk row ${w.row + 1} is occupied and cannot be converted to slots`);
       continue;
     }
 
@@ -813,16 +802,10 @@ export function findDisplacedBottlesForCabinetEdit(
       const count = (bulkCounts.get(w.row) ?? 0) + 1;
       bulkCounts.set(w.row, count);
       if (count > nextBulk.capacity) {
-        displaced.push({
-          wineId: w.id,
-          name: w.name,
-          vintage: w.vintage,
-          cabinetId: existing.id,
-          row: w.row,
-          col: w.col,
-          depth: w.depth,
-          reason: `Bulk row ${w.row + 1} holds more bottles than new capacity (${nextBulk.capacity})`,
-        });
+        pushDisplaced(
+          w,
+          `Bulk row ${w.row + 1} holds more bottles than new capacity (${nextBulk.capacity})`
+        );
       }
       continue;
     }
@@ -831,27 +814,9 @@ export function findDisplacedBottlesForCabinetEdit(
     const nextDepth = getRowDepth({ depth: next.depth, rowConfigs: next.rowConfigs }, w.row);
 
     if (w.col != null && w.col >= nextCols) {
-      displaced.push({
-        wineId: w.id,
-        name: w.name,
-        vintage: w.vintage,
-        cabinetId: existing.id,
-        row: w.row,
-        col: w.col,
-        depth: w.depth,
-        reason: `Position ${w.col + 1} on row ${w.row + 1} exceeds new width (${nextCols})`,
-      });
+      pushDisplaced(w, `Position ${w.col + 1} on row ${w.row + 1} exceeds new width (${nextCols})`);
     } else if (w.depth >= nextDepth) {
-      displaced.push({
-        wineId: w.id,
-        name: w.name,
-        vintage: w.vintage,
-        cabinetId: existing.id,
-        row: w.row,
-        col: w.col,
-        depth: w.depth,
-        reason: `Depth ${w.depth + 1} on row ${w.row + 1} exceeds new depth (${nextDepth})`,
-      });
+      pushDisplaced(w, `Depth ${w.depth + 1} on row ${w.row + 1} exceeds new depth (${nextDepth})`);
     }
   }
 

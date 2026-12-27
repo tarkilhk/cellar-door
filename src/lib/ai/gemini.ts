@@ -112,11 +112,10 @@ export class GeminiProvider implements AIProvider {
 
   private async generateJSON<T>(
     prompt: string,
-    model: string = this.model,
     temperature: number = 0.1
   ): Promise<T> {
     const response = await this.client.models.generateContent({
-      model,
+      model: this.model,
       contents: prompt,
       config: {
         responseMimeType: "application/json",
@@ -145,43 +144,33 @@ export class GeminiProvider implements AIProvider {
       throw new Error(`Unsupported image type: ${mimeType}. Allowed: ${ALLOWED_MIME_TYPES.join(", ")}`);
     }
 
-    try {
-      const response = await this.client.models.generateContent({
-        model: this.model,
-        contents: [
-          {
-            role: "user",
-            parts: [
-              { text: prompt },
-              {
-                inlineData: {
-                  data: imageBase64,
-                  mimeType,
-                },
+    const response = await this.client.models.generateContent({
+      model: this.model,
+      contents: [
+        {
+          role: "user",
+          parts: [
+            { text: prompt },
+            {
+              inlineData: {
+                data: imageBase64,
+                mimeType,
               },
-            ],
-          },
-        ],
-        config: {
-          responseMimeType: "application/json",
-          temperature,
+            },
+          ],
         },
-      });
-      const text = response.text ?? "";
-      return this.parseJSON<T>(text);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error(`[Gemini Vision] FAILED: ${msg.substring(0, 500)}`);
-      throw err;
-    }
+      ],
+      config: {
+        responseMimeType: "application/json",
+        temperature,
+      },
+    });
+    const text = response.text ?? "";
+    return this.parseJSON<T>(text);
   }
 
   async searchWine(query: string): Promise<WineIdentification> {
-    return this.generateJSON<WineIdentification>(
-      wineSearchPrompt(query),
-      this.model,
-      0.2
-    );
+    return this.generateJSON<WineIdentification>(wineSearchPrompt(query), 0.2);
   }
 
   async searchWineSuggestions(query: string, limit?: number): Promise<WineSuggestionsResult> {
@@ -190,7 +179,6 @@ export class GeminiProvider implements AIProvider {
     if (trimmed.length < 2) return { suggestions: [] };
     return this.generateJSON<WineSuggestionsResult>(
       wineSuggestionsPrompt(trimmed, limit),
-      this.model,
       0.1
     );
   }
@@ -212,55 +200,31 @@ export class GeminiProvider implements AIProvider {
   async generateTastingNotes(
     wine: WineDataInput
   ): Promise<AiTastingNotesResult> {
-    return this.generateJSON<AiTastingNotesResult>(
-      tastingNotesPrompt(wine),
-      this.model,
-      0.3 // Slightly more creative for tasting notes
-    );
+    return this.generateJSON<AiTastingNotesResult>(tastingNotesPrompt(wine), 0.3);
   }
 
   async generateFoodPairings(
     wine: WineDataInput
   ): Promise<AiFoodPairingsResult> {
-    return this.generateJSON<AiFoodPairingsResult>(
-      foodPairingsPrompt(wine),
-      this.model,
-      0.3
-    );
+    return this.generateJSON<AiFoodPairingsResult>(foodPairingsPrompt(wine), 0.3);
   }
 
   async estimatePrice(wine: WineDataInput): Promise<AiPriceEstimation> {
-    return this.generateJSON<AiPriceEstimation>(
-      priceEstimationPrompt(wine),
-      this.model,
-      0.1
-    );
+    return this.generateJSON<AiPriceEstimation>(priceEstimationPrompt(wine), 0.1);
   }
 
   async suggestDrinkWindow(wine: WineDataInput): Promise<AiDrinkWindowResult> {
-    return this.generateJSON<AiDrinkWindowResult>(
-      drinkWindowPrompt(wine),
-      this.model,
-      0.2
-    );
+    return this.generateJSON<AiDrinkWindowResult>(drinkWindowPrompt(wine), 0.2);
   }
 
   async estimateCriticScores(
     wine: WineDataInput
   ): Promise<AiCriticScoresResult> {
-    return this.generateJSON<AiCriticScoresResult>(
-      criticScoresPrompt(wine),
-      this.model,
-      0.1
-    );
+    return this.generateJSON<AiCriticScoresResult>(criticScoresPrompt(wine), 0.1);
   }
 
   async enrichWine(wine: WineDataInput): Promise<AiWineEnrichmentResult> {
-    return this.generateJSON<AiWineEnrichmentResult>(
-      wineEnrichmentPrompt(wine),
-      this.model,
-      0.2
-    );
+    return this.generateJSON<AiWineEnrichmentResult>(wineEnrichmentPrompt(wine), 0.2);
   }
 
   async fetchWineImage(wine: WineDataInput): Promise<AiWineImageResult> {
@@ -342,15 +306,13 @@ export class GeminiProvider implements AIProvider {
   ): Promise<AiRecommendationResult> {
     return this.generateJSON<AiRecommendationResult>(
       recommendationPrompt(occasion, wines),
-      this.model,
-      0.4 // More creative for recommendations
+      0.4
     );
   }
 
   async decantRecommendation(wine: WineDataInput): Promise<AiDecantRecommendationResult> {
     return this.generateJSON<AiDecantRecommendationResult>(
       decantRecommendationPrompt(wine),
-      this.model,
       0.2
     );
   }
@@ -368,7 +330,6 @@ export class GeminiProvider implements AIProvider {
   ): Promise<BatchDispositionResult> {
     const dispositions = await this.generateJSON<Record<string, string>>(
       batchDispositionPrompt(wines),
-      this.model,
       0.1
     );
     return { dispositions };
@@ -378,11 +339,7 @@ export class GeminiProvider implements AIProvider {
     meal: string,
     wines: MealPairingWineInput[]
   ): Promise<AiMealPairingResult> {
-    return this.generateJSON<AiMealPairingResult>(
-      mealPairingPrompt(meal, wines),
-      this.model,
-      0.4
-    );
+    return this.generateJSON<AiMealPairingResult>(mealPairingPrompt(meal, wines), 0.4);
   }
 
   async terroirTwins(
@@ -396,11 +353,7 @@ export class GeminiProvider implements AIProvider {
       grapeVariety: string;
     }>
   ): Promise<AiTerroirTwinResult> {
-    return this.generateJSON<AiTerroirTwinResult>(
-      terroirTwinPrompt(wine, userWines),
-      this.model,
-      0.5
-    );
+    return this.generateJSON<AiTerroirTwinResult>(terroirTwinPrompt(wine, userWines), 0.5);
   }
 
   async pourCostCalculation(
@@ -413,19 +366,11 @@ export class GeminiProvider implements AIProvider {
     },
     wines: PourCostWineInput[]
   ): Promise<AiPourCostResult> {
-    return this.generateJSON<AiPourCostResult>(
-      pourCostPrompt(params, wines),
-      this.model,
-      0.3
-    );
+    return this.generateJSON<AiPourCostResult>(pourCostPrompt(params, wines), 0.3);
   }
 
   async vintageStory(region: string, country: string, vintage: number): Promise<VintageStoryResult> {
-    return this.generateJSON<VintageStoryResult>(
-      vintageStoryPrompt(region, country, vintage),
-      this.model,
-      0.3
-    );
+    return this.generateJSON<VintageStoryResult>(vintageStoryPrompt(region, country, vintage), 0.3);
   }
 
   async chat(systemPrompt: string, messages: Array<{ role: string; content: string }>): Promise<string> {

@@ -53,46 +53,10 @@ function makeCabinet(overrides: Partial<Cabinet> = {}): Cabinet {
   };
 }
 
-function makeWine(overrides: Partial<Wine> = {}): Wine {
-  return {
-    id: "b1",
-    userId: "u1",
-    cabinetId: "c1",
-    barcode: "",
-    name: "Test Wine",
-    winery: "Domaine Test",
-    region: "Bordeaux",
-    country: "France",
-    vintage: 2019,
-    type: "red",
-    sparkling: false,
-    bottleSize: "standard",
-    grapeVariety: "Cabernet",
-    userRating: null,
-    imageUrl: "",
-    price: null,
-    retailPrice: null,
-    purchaseDate: "",
-    drinkBy: "",
-    notes: "",
-    description: "",
-    foodPairings: "",
-    alcohol: "",
-    row: 0,
-    col: 0,
-    depth: 0,
-    zone: "",
-    orientation: null,
-    tastingNotes: null,
-    disposition: "",
-    drinkWindow: "",
-    aiRatings: null,
-    tags: [],
-    addedAt: "2026-01-01T00:00:00Z",
-    updatedAt: "2026-01-01T00:00:00Z",
-    ...overrides,
-  };
-}
+import { makeWine as makeBaseWine } from "../../helpers/fixtures";
+
+const makeWine = (overrides: Partial<Wine> = {}) =>
+  makeBaseWine({ name: "Test Wine", winery: "Domaine Test", vintage: 2019, grapeVariety: "Cabernet", ...overrides });
 
 describe("cellar layout helpers", () => {
   it("computes the Vinvautz 168-bottle dual-zone totals accurately", () => {

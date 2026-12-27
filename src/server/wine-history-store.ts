@@ -12,11 +12,13 @@ import {
   type BottleOrientation,
   type BottleSize,
   type RowConfig,
+  type StorageRow,
 } from "@/types/wine";
 import {
   checkSlotPlacementAvailable,
   lockCabinetForUpdate,
   lockHistoryForUpdate,
+  resolveBulkPlacementColInTx,
 } from "@/server/wine-shared";
 
 interface RemovedWine {
@@ -444,52 +446,77 @@ export async function restoreBottleFromHistoryTx(
       );
     } else {
       const storageRows = Array.isArray(liveCab.storageRows)
-        ? (liveCab.storageRows as Array<{ row: number }>)
+        ? (liveCab.storageRows as unknown as StorageRow[])
         : [];
-      const isBulkRow = storageRows.some((sr) => sr.row === formerPlacement.row);
+      const bulkSr = storageRows.find((sr) => sr.row === formerPlacement.row);
+      const isBulkRow = Boolean(bulkSr);
       if (!isBulkRow && formerPlacement.col == null) {
         placementStatus = "unplaced_snapshot_missing";
         warnings.push(
           "Original column position was missing for this slotted shelf; restored as unplaced."
         );
       } else {
-        const check = await checkSlotPlacementAvailable(tx, userId, liveCab, {
-          row: formerPlacement.row,
-          col: formerPlacement.col,
-          depth: isBulkRow ? 0 : formerPlacement.depth,
-          bottleSize: effectiveBottleSize,
-          checkFit: true,
-        });
-        if (!check.ok) {
-          if (check.code === "SLOT_OCCUPIED" || check.code === "BIN_FULL") {
-            placementStatus = "unplaced_original_slot_occupied";
-            formerSlotOccupant = check.occupant ?? null;
-            warnings.push(
-              `Former slot is no longer free (${check.error}); restored as unplaced without displacing any bottle.`
-            );
-          } else if (check.code === "INCOMPATIBLE_BOTTLE_SIZE") {
-            placementStatus = "unplaced_original_slot_incompatible";
-            warnings.push(
-              `Former slot is no longer compatible with a ${effectiveBottleSize} bottle (${check.error}); restored as unplaced.`
-            );
+        let resolvedCol: number | null = formerPlacement.col;
+        let bulkFull = false;
+        if (isBulkRow && bulkSr) {
+          const allocated = await resolveBulkPlacementColInTx(
+            tx,
+            userId,
+            liveCab.id,
+            formerPlacement.row,
+            bulkSr,
+            formerPlacement.col
+          );
+          if (allocated === null) {
+            bulkFull = true;
           } else {
-            placementStatus = "unplaced_original_slot_out_of_bounds";
-            warnings.push(
-              `Former slot is outside the section's current layout (${check.error}); restored as unplaced.`
-            );
+            resolvedCol = allocated;
           }
+        }
+        if (bulkFull) {
+          placementStatus = "unplaced_original_slot_occupied";
+          warnings.push(
+            `Former bulk bin '${bulkSr?.name ?? "bin"}' is full; restored as unplaced without displacing any bottle.`
+          );
         } else {
-          const rowConfigs = Array.isArray(liveCab.rowConfigs)
-            ? (liveCab.rowConfigs as unknown as RowConfig[])
-            : [];
-          const rowCfg = rowConfigs.find((rc) => rc.row === formerPlacement.row);
-          targetCabinetId = liveCab.id;
-          targetRow = formerPlacement.row;
-          targetCol = formerPlacement.col ?? 0;
-          targetDepth = isBulkRow ? 0 : formerPlacement.depth;
-          targetOrientation =
-            !isBulkRow && rowCfg?.interleaved ? formerPlacement.orientation : null;
-          placementStatus = "restored_to_original_slot";
+          const check = await checkSlotPlacementAvailable(tx, userId, liveCab, {
+            row: formerPlacement.row,
+            col: resolvedCol,
+            depth: isBulkRow ? 0 : formerPlacement.depth,
+            bottleSize: effectiveBottleSize,
+            checkFit: true,
+          });
+          if (!check.ok) {
+            if (check.code === "SLOT_OCCUPIED" || check.code === "BIN_FULL") {
+              placementStatus = "unplaced_original_slot_occupied";
+              formerSlotOccupant = check.occupant ?? null;
+              warnings.push(
+                `Former slot is no longer free (${check.error}); restored as unplaced without displacing any bottle.`
+              );
+            } else if (check.code === "INCOMPATIBLE_BOTTLE_SIZE") {
+              placementStatus = "unplaced_original_slot_incompatible";
+              warnings.push(
+                `Former slot is no longer compatible with a ${effectiveBottleSize} bottle (${check.error}); restored as unplaced.`
+              );
+            } else {
+              placementStatus = "unplaced_original_slot_out_of_bounds";
+              warnings.push(
+                `Former slot is outside the section's current layout (${check.error}); restored as unplaced.`
+              );
+            }
+          } else {
+            const rowConfigs = Array.isArray(liveCab.rowConfigs)
+              ? (liveCab.rowConfigs as unknown as RowConfig[])
+              : [];
+            const rowCfg = rowConfigs.find((rc) => rc.row === formerPlacement.row);
+            targetCabinetId = liveCab.id;
+            targetRow = formerPlacement.row;
+            targetCol = resolvedCol ?? 0;
+            targetDepth = isBulkRow ? 0 : formerPlacement.depth;
+            targetOrientation =
+              !isBulkRow && rowCfg?.interleaved ? formerPlacement.orientation : null;
+            placementStatus = "restored_to_original_slot";
+          }
         }
       }
     }

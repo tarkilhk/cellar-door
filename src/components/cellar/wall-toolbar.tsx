@@ -54,11 +54,13 @@ export function WallToolbar({
   return (
     <div className="flex items-center gap-2 flex-wrap">
       <div className="flex items-center gap-1.5">
-        <WallSettingsDialog
-          walls={walls}
-          onSave={onWallChanges}
-          onWallsChanged={onWallsChanged}
-        />
+        {!editMode && (
+          <WallSettingsDialog
+            walls={walls}
+            onSave={onWallChanges}
+            onWallsChanged={onWallsChanged}
+          />
+        )}
         {selectedWallId && !editMode && !moveMode && (
           <Button
             variant="outline"

@@ -339,56 +339,17 @@ export async function PUT(
     return apiError(parsedExpected.error, 400, { code: "INVALID_ARGUMENTS" });
   }
 
-  try {
-    const txResult = await runInInteractiveTx(async (tx) => {
-      await lockWineForUpdate(tx, id);
-
-      if (idemKey) {
-        const txReplay = await checkIdempotencyReplayInTx(
-          tx,
-          user.id,
-          idemKey,
-          "PUT",
-          idemPath,
-          requestHash
-        );
-        if (txReplay.status === "hit") {
-          return {
-            replayed: true as const,
-            statusCode: txReplay.statusCode,
-            body: txReplay.body,
-            propagateWine: null,
-          };
-        }
-        if (txReplay.status === "mismatch") {
-          throw new ImageTxAbort(
-            409,
-            "Idempotency key was already used with a different request payload.",
-            "IDEMPOTENCY_CONFLICT"
-          );
-        }
-      }
-
-      const existing = await tx.wine.findFirst({
-        where: { id, userId: user.id },
-      });
-      if (!existing) {
-        throw new ImageTxAbort(404, "Wine not found.");
-      }
-
-      if (parsedExpected.ms !== null) {
-        const actualMs =
-          existing.updatedAt instanceof Date ? existing.updatedAt.getTime() : NaN;
-        if (actualMs !== parsedExpected.ms) {
-          throw new ImageTxAbort(
-            409,
-            "Wine has been modified since it was last read.",
-            "STALE_STATE",
-            { actualUpdatedAt: toIsoString(existing.updatedAt) }
-          );
-        }
-      }
-
+  return runImageMutation({
+    userId: user.id,
+    wineId: id,
+    method: "PUT",
+    idemKey,
+    idemPath,
+    requestHash,
+    expectedMs: parsedExpected.ms,
+    propagateToSiblings,
+    errorLabel: "Failed to store wine image.",
+    apply: async (tx, existing) => {
       const targetDataUrl =
         resolved.action === "set"
           ? resolved.dataUrl
@@ -404,7 +365,7 @@ export async function PUT(
               data: { imageUrl: targetDataUrl },
             });
 
-      const responseBody = {
+      const body = {
         wineId: updated.id,
         hasImage: Boolean(updated.imageUrl),
         imageUrl: apiListImageUrl(updated.id, updated.imageUrl),
@@ -419,31 +380,117 @@ export async function PUT(
         updatedAt: toIsoString(updated.updatedAt),
       };
 
+      return {
+        body,
+        propagateImageUrl: resolved.action !== "unchanged" ? targetDataUrl : null,
+      };
+    },
+  });
+}
+
+async function runImageMutation(params: {
+  userId: string;
+  wineId: string;
+  method: "PUT" | "DELETE";
+  idemKey?: string;
+  idemPath: string;
+  requestHash: string;
+  expectedMs: number | null;
+  propagateToSiblings: boolean;
+  errorLabel: string;
+  apply: (
+    tx: Parameters<Parameters<typeof runInInteractiveTx>[0]>[0],
+    existing: NonNullable<Awaited<ReturnType<typeof prisma.wine.findFirst>>>
+  ) => Promise<{ body: Record<string, unknown>; propagateImageUrl: string | null }>;
+}) {
+  const {
+    userId,
+    wineId,
+    method,
+    idemKey,
+    idemPath,
+    requestHash,
+    expectedMs,
+    propagateToSiblings,
+    errorLabel,
+    apply,
+  } = params;
+
+  try {
+    const txResult = await runInInteractiveTx(async (tx) => {
+      await lockWineForUpdate(tx, wineId);
+
+      if (idemKey) {
+        const txReplay = await checkIdempotencyReplayInTx(
+          tx,
+          userId,
+          idemKey,
+          method,
+          idemPath,
+          requestHash
+        );
+        if (txReplay.status === "hit") {
+          return {
+            statusCode: txReplay.statusCode,
+            body: txReplay.body,
+            propagateWine: null,
+          };
+        }
+        if (txReplay.status === "mismatch") {
+          throw new ImageTxAbort(
+            409,
+            "Idempotency key was already used with a different request payload.",
+            "IDEMPOTENCY_CONFLICT"
+          );
+        }
+      }
+
+      const existing = await tx.wine.findFirst({
+        where: { id: wineId, userId },
+      });
+      if (!existing) {
+        throw new ImageTxAbort(404, "Wine not found.");
+      }
+
+      if (expectedMs !== null) {
+        const actualMs =
+          existing.updatedAt instanceof Date ? existing.updatedAt.getTime() : NaN;
+        if (actualMs !== expectedMs) {
+          throw new ImageTxAbort(
+            409,
+            "Wine has been modified since it was last read.",
+            "STALE_STATE",
+            { actualUpdatedAt: toIsoString(existing.updatedAt) }
+          );
+        }
+      }
+
+      const { body, propagateImageUrl } = await apply(tx, existing);
+
       if (idemKey) {
         await recordIdempotencyInTx(tx, {
-          userId: user.id,
+          userId,
           key: idemKey,
-          method: "PUT",
+          method,
           path: idemPath,
           requestHash,
           statusCode: 200,
-          body: responseBody,
+          body,
         });
       }
 
       return {
-        replayed: false as const,
         statusCode: 200,
-        body: responseBody,
+        body,
         propagateWine:
-          propagateToSiblings && resolved.action !== "unchanged"
-            ? { existing, imageUrl: targetDataUrl }
+          propagateToSiblings && propagateImageUrl !== null
+            ? { existing, imageUrl: propagateImageUrl }
             : null,
       };
     });
 
     if (txResult.propagateWine) {
-      propagateSharedFields(user.id, txResult.propagateWine.existing, {
+      propagateSharedFields(userId, txResult.propagateWine.existing, {
         imageUrl: txResult.propagateWine.imageUrl,
       });
     }
@@ -452,9 +499,9 @@ export async function PUT(
   } catch (err) {
     if (idemKey && (err instanceof ImageTxAbort || isUniqueConstraintError(err))) {
       const replay = await checkIdempotencyReplay(
-        user.id,
+        userId,
         idemKey,
-        "PUT",
+        method,
         idemPath,
         requestHash
       );
@@ -473,8 +520,8 @@ export async function PUT(
         ...(err.extra ?? {}),
       });
     }
-    console.error("[API v1/wines/:id/image PUT]", err);
-    return apiError("Failed to store wine image.", 500);
+    console.error(`[API v1/wines/:id/image ${method}]`, err);
+    return apiError(errorLabel, 500);
   }
 }
 
@@ -530,116 +577,30 @@ export async function DELETE(
     }
   }
 
-  try {
-    const txResult = await runInInteractiveTx(async (tx) => {
-      await lockWineForUpdate(tx, id);
-
-      if (idemKey) {
-        const txReplay = await checkIdempotencyReplayInTx(
-          tx,
-          user.id,
-          idemKey,
-          "DELETE",
-          idemPath,
-          requestHash
-        );
-        if (txReplay.status === "hit") {
-          return {
-            statusCode: txReplay.statusCode,
-            body: txReplay.body,
-            propagateWine: null,
-          };
-        }
-        if (txReplay.status === "mismatch") {
-          throw new ImageTxAbort(
-            409,
-            "Idempotency key was already used with a different request payload.",
-            "IDEMPOTENCY_CONFLICT"
-          );
-        }
-      }
-
-      const existing = await tx.wine.findFirst({
-        where: { id, userId: user.id },
-      });
-      if (!existing) {
-        throw new ImageTxAbort(404, "Wine not found.");
-      }
-
-      if (parsedExpected.ms !== null) {
-        const actualMs =
-          existing.updatedAt instanceof Date ? existing.updatedAt.getTime() : NaN;
-        if (actualMs !== parsedExpected.ms) {
-          throw new ImageTxAbort(
-            409,
-            "Wine has been modified since it was last read.",
-            "STALE_STATE",
-            { actualUpdatedAt: toIsoString(existing.updatedAt) }
-          );
-        }
-      }
-
+  return runImageMutation({
+    userId: user.id,
+    wineId: id,
+    method: "DELETE",
+    idemKey,
+    idemPath,
+    requestHash,
+    expectedMs: parsedExpected.ms,
+    propagateToSiblings,
+    errorLabel: "Failed to clear wine image.",
+    apply: async (tx) => {
       const updated = await tx.wine.update({
         where: { id },
         data: { imageUrl: "" },
       });
-
-      const responseBody = {
-        wineId: updated.id,
-        hasImage: false,
-        imageUrl: "",
-        updatedAt: toIsoString(updated.updatedAt),
-      };
-
-      if (idemKey) {
-        await recordIdempotencyInTx(tx, {
-          userId: user.id,
-          key: idemKey,
-          method: "DELETE",
-          path: idemPath,
-          requestHash,
-          statusCode: 200,
-          body: responseBody,
-        });
-      }
-
       return {
-        statusCode: 200,
-        body: responseBody,
-        propagateWine: propagateToSiblings ? existing : null,
+        body: {
+          wineId: updated.id,
+          hasImage: false,
+          imageUrl: "",
+          updatedAt: toIsoString(updated.updatedAt),
+        },
+        propagateImageUrl: "",
       };
-    });
-
-    if (txResult.propagateWine) {
-      propagateSharedFields(user.id, txResult.propagateWine, { imageUrl: "" });
-    }
-
-    return apiSuccess(txResult.body, txResult.statusCode);
-  } catch (err) {
-    if (idemKey && (err instanceof ImageTxAbort || isUniqueConstraintError(err))) {
-      const replay = await checkIdempotencyReplay(
-        user.id,
-        idemKey,
-        "DELETE",
-        idemPath,
-        requestHash
-      );
-      if (replay.status === "hit") return apiSuccess(replay.body, replay.statusCode);
-      if (replay.status === "mismatch") {
-        return apiError(
-          "Idempotency key was already used with a different request payload.",
-          409,
-          { code: "IDEMPOTENCY_CONFLICT" }
-        );
-      }
-    }
-    if (err instanceof ImageTxAbort) {
-      return apiError(err.messageText, err.status, {
-        ...(err.code ? { code: err.code } : {}),
-        ...(err.extra ?? {}),
-      });
-    }
-    console.error("[API v1/wines/:id/image DELETE]", err);
-    return apiError("Failed to clear wine image.", 500);
-  }
+    },
+  });
 }

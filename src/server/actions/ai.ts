@@ -119,7 +119,8 @@ interface AIGate {
 
 async function wrapAI<T>(
   fn: () => Promise<T>,
-  gateBuilder?: () => Promise<AIGate | null>
+  gateBuilder?: () => Promise<AIGate | null>,
+  capability: "text" | "vision" = "text"
 ): Promise<AIResult<T>> {
   // Reservation is held outside the try so a thrown AI call can refund.
   let reservation: Awaited<ReturnType<typeof reserveAiCredits>> | null = null;
@@ -145,7 +146,8 @@ async function wrapAI<T>(
 
     const data = await fn();
     // Success — reservation stays consumed. No further DB write needed.
-    const isMock = (await isDemoRequest()) || !(await isAIAvailable());
+    const available = capability === "text" ? await isTextAIAvailable() : await isAIAvailable();
+    const isMock = (await isDemoRequest()) || !available;
     return { success: true, data, isMock };
   } catch (err) {
     // Refund the reservation if the AI call (or anything after the reserve)
@@ -412,7 +414,8 @@ export async function aiScanLabel(
 ): Promise<AIResult<WineIdentification>> {
   const result = await wrapAI(
     async () => (await getProviderForRequest()).scanLabel(imageBase64, mimeType),
-    () => buildGate("labelScanning", "label_scan", 2, _userId)
+    () => buildGate("labelScanning", "label_scan", 2, _userId),
+    "vision"
   );
   // Post-save: cache real (non-mock) metadata for future enrichment lookups
   if (result.success && !result.isMock && result.data.name && result.data.winery) {
@@ -539,7 +542,8 @@ export async function aiFetchWineImage(
 
   const result = await wrapAI(
     async () => (await getProviderForRequest()).fetchWineImage(wine),
-    () => buildGate("aiFindImage", "find_image", 5, _userId)
+    () => buildGate("aiFindImage", "find_image", 5, _userId),
+    "vision"
   );
 
   // Post-save: cache real (non-mock, non-demo) image URLs
@@ -559,7 +563,8 @@ export async function aiExtractWineList(
 ): Promise<AIResult<WineListExtractionResult>> {
   return wrapAI(
     async () => (await getProviderForRequest()).extractWineList(imageBase64, mimeType),
-    () => buildGate("labelScanning", "label_scan", 2, _userId)
+    () => buildGate("labelScanning", "label_scan", 2, _userId),
+    "vision"
   );
 }
 

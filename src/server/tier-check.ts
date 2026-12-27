@@ -288,6 +288,7 @@ export async function reserveAiCredits(
   // Track what was actually charged so we can refund precisely on failure.
   let chargedMonthly = 0;
   let chargedExtra = 0;
+  let createdLogId: string | null = null;
 
   try {
     await prisma.$transaction(async (tx) => {
@@ -315,21 +316,21 @@ export async function reserveAiCredits(
         chargedMonthly = credits;
         remainder = 0;
       } else {
-        // 2. Couldn't fit the full charge in the monthly pool. Take whatever
-        //    monthly headroom is left atomically, then bill the rest to
-        //    extraCredits.
-        const usageRow = await tx.aiUsage.findUnique({
-          where: { userId_yearMonth: { userId, yearMonth } },
-          select: { creditsUsed: true },
-        });
-        const monthlyHeadroom = Math.max(
-          0,
-          creditsLimit - (usageRow?.creditsUsed ?? 0)
-        );
-        const monthlyCharge = Math.min(monthlyHeadroom, credits);
-        if (monthlyCharge > 0) {
-          // Conditional again, in case another tx raced between the read above
-          // and this write.
+        // 2. Couldn't fit the full charge in the monthly pool. Retry claiming
+        //    remaining monthly headroom atomically (up to 3 attempts) so a
+        //    concurrent debit doesn't cause us to skip free monthly headroom
+        //    and over-bill extraCredits.
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const usageRow = await tx.aiUsage.findUnique({
+            where: { userId_yearMonth: { userId, yearMonth } },
+            select: { creditsUsed: true },
+          });
+          const monthlyHeadroom = Math.max(
+            0,
+            creditsLimit - (usageRow?.creditsUsed ?? 0)
+          );
+          const monthlyCharge = Math.min(monthlyHeadroom, credits);
+          if (monthlyCharge <= 0) break;
           const partial = await tx.aiUsage.updateMany({
             where: {
               userId,
@@ -341,6 +342,7 @@ export async function reserveAiCredits(
           if (partial.count === 1) {
             chargedMonthly = monthlyCharge;
             remainder = credits - monthlyCharge;
+            break;
           }
         }
 
@@ -364,9 +366,10 @@ export async function reserveAiCredits(
       }
 
       // 4. Audit log inside the same transaction so logs match real charges.
-      await tx.aiUsageLog.create({
+      const createdLog = await tx.aiUsageLog.create({
         data: { userId, operation, credits, yearMonth },
       });
+      createdLogId = createdLog?.id ?? null;
     });
   } catch (e) {
     if (e instanceof TierError && e.code === "CREDITS_EXHAUSTED") {
@@ -385,6 +388,7 @@ export async function reserveAiCredits(
 
   const { creditsUsed, extraCredits } = await getAiUsage(userId);
   const remaining = Math.max(0, creditsLimit - creditsUsed) + extraCredits;
+  let refunded = false;
 
   return {
     ok: true,
@@ -393,14 +397,12 @@ export async function reserveAiCredits(
     chargedMonthly,
     chargedExtra,
     refundOnFailure: async () => {
+      if (refunded) return;
+      refunded = true;
       // Reverse exactly what we charged, in a single interactive transaction.
       // Errors here propagate so the caller (and ops) know the refund failed.
       await prisma.$transaction(async (tx) => {
         if (chargedMonthly > 0) {
-          // Only decrement if it stays >= 0 — a double refund (retried/dup
-          // call) must not drive creditsUsed negative, which would read as
-          // free carry-over credits (remaining = limit - creditsUsed). The
-          // conditional where makes the clamp atomic without a read-modify.
           await tx.aiUsage.updateMany({
             where: { userId, yearMonth, creditsUsed: { gte: chargedMonthly } },
             data: { creditsUsed: { decrement: chargedMonthly } },
@@ -412,13 +414,13 @@ export async function reserveAiCredits(
             data: { extraCredits: { increment: chargedExtra } },
           });
         }
-        // Best-effort: also remove the audit log row so reporting matches.
-        // Note: deleteMany may delete other matching rows if the user ran an
-        // identical-cost op in the same month. Acceptable — the refund
-        // happens immediately after the reserve in practice.
-        await tx.aiUsageLog.deleteMany({
-          where: { userId, operation, credits, yearMonth },
-        });
+        if (createdLogId) {
+          await tx.aiUsageLog.deleteMany({ where: { id: createdLogId } });
+        } else {
+          await tx.aiUsageLog.deleteMany({
+            where: { userId, operation, credits, yearMonth },
+          });
+        }
       });
     },
   };

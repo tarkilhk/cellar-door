@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { NextRequest } from "next/server";
 import { middleware } from "@/middleware";
+import { computeSiteAccessToken } from "@/lib/site-gate";
 
 /**
  * The SITE_PASSWORD gate. It lets crawlers and demo sessions through on a
  * normal (multi-user) deployment, but a single-user instance has no sign-in
- * behind the gate, so there only the password cookie may open it.
+ * behind the gate, so there only the signed password cookie may open it.
  */
 
 function req(path: string, opts: { ua?: string; cookie?: string } = {}) {
@@ -26,35 +27,41 @@ afterEach(() => {
 });
 
 describe("site-password gate", () => {
-  it("is open when SITE_PASSWORD is unset", () => {
+  it("is open when SITE_PASSWORD is unset", async () => {
     vi.stubEnv("SITE_PASSWORD", "");
-    expect(passes(middleware(req("/cellar")))).toBe(true);
+    expect(passes(await middleware(req("/cellar")))).toBe(true);
   });
 
   describe("multi-user deployment", () => {
-    it("lets crawlers and demo sessions through and redirects everyone else", () => {
+    it("lets crawlers and demo sessions through and redirects everyone else", async () => {
       vi.stubEnv("SITE_PASSWORD", "secret");
       vi.stubEnv("NEXT_PUBLIC_SINGLE_USER_MODE", "");
-      expect(passes(middleware(req("/cellar", { ua: GOOGLEBOT })))).toBe(true);
-      expect(passes(middleware(req("/cellar", { cookie: "demo_session=granted" })))).toBe(true);
-      expect(redirectedToGate(middleware(req("/cellar")))).toBe(true);
+      expect(passes(await middleware(req("/cellar", { ua: GOOGLEBOT })))).toBe(true);
+      expect(passes(await middleware(req("/cellar", { cookie: "demo_session=granted" })))).toBe(true);
+      expect(redirectedToGate(await middleware(req("/cellar")))).toBe(true);
     });
 
-    it("no longer accepts the client-settable demo_mode cookie", () => {
+    it("no longer accepts the client-settable demo_mode cookie", async () => {
       vi.stubEnv("SITE_PASSWORD", "secret");
       vi.stubEnv("NEXT_PUBLIC_SINGLE_USER_MODE", "");
-      expect(redirectedToGate(middleware(req("/cellar", { cookie: "demo_mode=true" })))).toBe(true);
+      expect(redirectedToGate(await middleware(req("/cellar", { cookie: "demo_mode=true" })))).toBe(true);
     });
   });
 
   describe("single-user deployment", () => {
-    it("opens only for the password cookie", () => {
+    it("opens only for a valid password-derived token and rejects static 'granted'", async () => {
       vi.stubEnv("SITE_PASSWORD", "secret");
       vi.stubEnv("NEXT_PUBLIC_SINGLE_USER_MODE", "true");
-      expect(redirectedToGate(middleware(req("/cellar", { ua: GOOGLEBOT })))).toBe(true);
-      expect(redirectedToGate(middleware(req("/cellar", { cookie: "demo_session=granted" })))).toBe(true);
-      expect(redirectedToGate(middleware(req("/cellar", { cookie: "demo_mode=true" })))).toBe(true);
-      expect(passes(middleware(req("/cellar", { cookie: "site_access=granted" })))).toBe(true);
+      expect(redirectedToGate(await middleware(req("/cellar", { ua: GOOGLEBOT })))).toBe(true);
+      expect(redirectedToGate(await middleware(req("/cellar", { cookie: "demo_session=granted" })))).toBe(true);
+      expect(redirectedToGate(await middleware(req("/cellar", { cookie: "demo_mode=true" })))).toBe(true);
+      expect(redirectedToGate(await middleware(req("/cellar", { cookie: "site_access=granted" })))).toBe(true);
+
+      const validToken = await computeSiteAccessToken("secret");
+      expect(passes(await middleware(req("/cellar", { cookie: `site_access=${validToken}` })))).toBe(true);
+
+      const rotatedToken = await computeSiteAccessToken("different-secret");
+      expect(redirectedToGate(await middleware(req("/cellar", { cookie: `site_access=${rotatedToken}` })))).toBe(true);
     });
   });
 });

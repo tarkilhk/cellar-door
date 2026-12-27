@@ -23,7 +23,7 @@ import {
   type JsonWebKey as CryptoJsonWebKey,
 } from "crypto";
 import { prisma } from "@/lib/db";
-import { encrypt, decrypt } from "@/lib/encryption";
+import { encrypt, decrypt, looksEncrypted } from "@/lib/encryption";
 
 async function invalidateProviderRouter(): Promise<void> {
   const { resetAIProvider } = await import("./index");
@@ -116,6 +116,11 @@ function decryptSecret(value: string | null | undefined): string {
   try {
     return decrypt(value);
   } catch {
+    if (looksEncrypted(value)) {
+      throw new Error(
+        "Failed to decrypt stored OpenAI OAuth token — verify ENCRYPTION_KEY matches the key used to save it."
+      );
+    }
     // Legacy / dev unencrypted fallback
     return value;
   }

@@ -175,68 +175,41 @@ export function InterleavedShelfView({
               onEmptySlotClick={onEmptySlotClick}
             />
 
-            {/* Front Row list */}
-            {frontEntries.length > 0 && (
-              <div className="space-y-2" data-shelf-list="front">
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-                    Front Row ({frontFilled} / {frontEntries.length})
-                  </p>
-                  <span className="text-[11px] text-muted-foreground/75">
-                    {orientationPhrase("base")}
-                  </span>
+            {/* Front & Back row lists */}
+            {([
+              { key: "front", label: "Front Row", entries: frontEntries, filled: frontFilled, orientation: "base" as const },
+              { key: "back", label: "Back Row", entries: backEntries, filled: backFilled, orientation: "neck" as const },
+            ]).map((group) =>
+              group.entries.length > 0 ? (
+                <div key={group.key} className="space-y-2" data-shelf-list={group.key}>
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
+                      {group.label} ({group.filled} / {group.entries.length})
+                    </p>
+                    <span className="text-[11px] text-muted-foreground/75">
+                      {orientationPhrase(group.orientation)}
+                    </span>
+                  </div>
+                  {group.entries.map((entry) => (
+                    <ShelfSlotCard
+                      key={entry.colIndex}
+                      entry={entry}
+                      selectMode={selectMode}
+                      selected={!!(entry.wine && selectedIds.has(entry.wine.id))}
+                      onToggleSelection={() =>
+                        entry.wine && toggleSelection(entry.wine.id)
+                      }
+                      onWineClick={onWineClick}
+                      onWineLongPress={onWineLongPress}
+                      onEmptyClick={
+                        onEmptySlotClick
+                          ? () => onEmptySlotClick(entry.colIndex)
+                          : undefined
+                      }
+                    />
+                  ))}
                 </div>
-                {frontEntries.map((entry) => (
-                  <ShelfSlotCard
-                    key={entry.colIndex}
-                    entry={entry}
-                    selectMode={selectMode}
-                    selected={!!(entry.wine && selectedIds.has(entry.wine.id))}
-                    onToggleSelection={() =>
-                      entry.wine && toggleSelection(entry.wine.id)
-                    }
-                    onWineClick={onWineClick}
-                    onWineLongPress={onWineLongPress}
-                    onEmptyClick={
-                      onEmptySlotClick
-                        ? () => onEmptySlotClick(entry.colIndex)
-                        : undefined
-                    }
-                  />
-                ))}
-              </div>
-            )}
-
-            {/* Back Row list */}
-            {backEntries.length > 0 && (
-              <div className="space-y-2" data-shelf-list="back">
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-                    Back Row ({backFilled} / {backEntries.length})
-                  </p>
-                  <span className="text-[11px] text-muted-foreground/75">
-                    {orientationPhrase("neck")}
-                  </span>
-                </div>
-                {backEntries.map((entry) => (
-                  <ShelfSlotCard
-                    key={entry.colIndex}
-                    entry={entry}
-                    selectMode={selectMode}
-                    selected={!!(entry.wine && selectedIds.has(entry.wine.id))}
-                    onToggleSelection={() =>
-                      entry.wine && toggleSelection(entry.wine.id)
-                    }
-                    onWineClick={onWineClick}
-                    onWineLongPress={onWineLongPress}
-                    onEmptyClick={
-                      onEmptySlotClick
-                        ? () => onEmptySlotClick(entry.colIndex)
-                        : undefined
-                    }
-                  />
-                ))}
-              </div>
+              ) : null
             )}
 
             {/* Summary */}

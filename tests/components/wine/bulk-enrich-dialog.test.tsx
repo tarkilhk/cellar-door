@@ -22,45 +22,24 @@ vi.mock("@/hooks/use-tier", () => ({
 }));
 
 import { BulkEnrichDialog } from "@/components/wine/bulk-enrich-dialog";
+import { makeWine as makeBaseWine } from "../../helpers/fixtures";
 
-function makeWine(overrides: Partial<Wine> = {}): Wine {
-  return {
+const makeWine = (overrides: Partial<Wine> = {}) =>
+  makeBaseWine({
     id: "w-1",
-    userId: "u1",
     cabinetId: null,
-    barcode: "",
     name: "Estate Reserve",
     winery: "Domaine Alpha",
-    region: "Bordeaux",
-    country: "France",
     vintage: 2019,
-    type: "red",
-    sparkling: false,
-    grapeVariety: "Cabernet Sauvignon",
-    userRating: null,
     imageUrl: "https://example.com/label.png",
     price: 45,
-    retailPrice: null,
-    purchaseDate: "",
-    drinkBy: "",
-    notes: "",
-    description: "",
-    foodPairings: "",
-    alcohol: "",
     row: null,
     col: null,
     depth: 1,
-    zone: "",
-    tastingNotes: null,
-    disposition: "",
-    drinkWindow: "",
-    aiRatings: null,
-    tags: [],
     addedAt: "",
     updatedAt: "",
     ...overrides,
-  };
-}
+  });
 
 function enrichmentResponse(overrides: Record<string, unknown> = {}) {
   return {

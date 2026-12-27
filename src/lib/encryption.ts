@@ -66,3 +66,25 @@ export function decrypt(encoded: string): string {
 
   return decrypted.toString("utf8");
 }
+
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+
+/**
+ * Returns true if `value` matches the structural `iv:ciphertext:authTag`
+ * base64 format produced by `encrypt()` (12-byte IV, 16-byte GCM auth tag).
+ * Used to distinguish wrong-key decryption failures from legacy plaintext so
+ * callers never silently double-encrypt or treat ciphertext as a live secret.
+ */
+export function looksEncrypted(value: string): boolean {
+  const parts = value.split(":");
+  if (parts.length !== 3) return false;
+  const [ivB64, ciphertextB64, authTagB64] = parts;
+  if (!ivB64 || !ciphertextB64 || !authTagB64) return false;
+  if (!BASE64_RE.test(ivB64) || !BASE64_RE.test(ciphertextB64) || !BASE64_RE.test(authTagB64)) {
+    return false;
+  }
+  return (
+    Buffer.from(ivB64, "base64").length === IV_LENGTH &&
+    Buffer.from(authTagB64, "base64").length === AUTH_TAG_LENGTH
+  );
+}

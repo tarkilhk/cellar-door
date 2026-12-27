@@ -264,7 +264,7 @@ async function handleSubscriptionUpdated(subscription: Stripe.Subscription) {
         { stripeCustomerId: customerId },
       ],
     },
-    select: { id: true },
+    select: { id: true, stripeSubId: true },
   });
 
   if (!user) {
@@ -296,6 +296,11 @@ async function handleSubscriptionUpdated(subscription: Stripe.Subscription) {
     // Canceled but not yet deleted — keep tier until period end
     console.info("[Stripe] Subscription canceled, keeping tier until period end");
   } else if (status === "incomplete_expired" || status === "paused") {
+    // Ignore stale events for an older subscription when the user already has a newer one linked.
+    if (user.stripeSubId && user.stripeSubId !== subscription.id) {
+      console.info(`[Stripe] Ignoring ${status} for stale sub ${subscription.id}; active sub is ${user.stripeSubId}`);
+      return;
+    }
     // Initial payment never succeeded (incomplete_expired) or sub was
     // paused — downgrade to FREE and clear stripe linkage.
     await prisma.user.update({
@@ -327,11 +332,15 @@ async function handleSubscriptionPaused(subscription: Stripe.Subscription) {
         { stripeCustomerId: customerId },
       ],
     },
-    select: { id: true },
+    select: { id: true, stripeSubId: true },
   });
 
   if (!user) {
     console.error(`No user found for paused subscription ${subscription.id}`);
+    return;
+  }
+  if (user.stripeSubId && user.stripeSubId !== subscription.id) {
+    console.info(`[Stripe] Ignoring pause for stale sub ${subscription.id}; active sub is ${user.stripeSubId}`);
     return;
   }
 
@@ -356,11 +365,15 @@ async function handleSubscriptionDeleted(subscription: Stripe.Subscription) {
         { stripeCustomerId: customerId },
       ],
     },
-    select: { id: true },
+    select: { id: true, stripeSubId: true },
   });
 
   if (!user) {
     console.error(`No user found for deleted subscription ${subscription.id}`);
+    return;
+  }
+  if (user.stripeSubId && user.stripeSubId !== subscription.id) {
+    console.info(`[Stripe] Ignoring delete for stale sub ${subscription.id}; active sub is ${user.stripeSubId}`);
     return;
   }
 
